@@ -1,0 +1,67 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { Collider, viewpointFor } from '../src/collision.js';
+
+// A 20 x 20 m building centered on the origin.
+const box = { id: 'w/1', h: 10, outer: [-10, -10, 10, -10, 10, 10, -10, 10] };
+
+test('walking into a wall stops at the wall', () => {
+  const c = new Collider([box]);
+  const [x, z] = c.move(0, 20, 0, -15, 0.35); // head north toward the south wall at z = 10
+  assert.ok(Math.abs(z - 10.35) < 1e-6, `stopped at z=${z}`);
+  assert.equal(x, 0);
+});
+
+test('a huge step cannot tunnel through', () => {
+  const c = new Collider([box]);
+  const [, z] = c.move(0, 20, 0, -60, 0.35);
+  assert.ok(z > 10, `ended at z=${z}`);
+});
+
+test('sliding along a wall keeps the parallel motion', () => {
+  const c = new Collider([box]);
+  const [x, z] = c.move(0, 10.5, 5, -2, 0.35);
+  assert.ok(x > 4.9, 'kept sliding east');
+  assert.ok(z >= 10.35 - 1e-6, 'did not enter');
+});
+
+test('canopies and raised structures do not block', () => {
+  const c = new Collider([{ ...box, canopy: 1, min: 4 }, { id: 'w/2', h: 12, min: 6, outer: [30, 0, 40, 0, 40, 10, 30, 10] }]);
+  assert.equal(c.inside(0, 0), -1);
+  assert.equal(c.inside(35, 5), -1);
+});
+
+test('findFree escapes from inside a building', () => {
+  const c = new Collider([box]);
+  assert.ok(c.inside(0, 0) >= 0);
+  const [x, z] = c.findFree(0, 0, 0.35);
+  assert.equal(c.inside(x, z), -1);
+  assert.ok(Math.max(Math.abs(x), Math.abs(z)) >= 10.35);
+});
+
+test('courtyards (holes) are walkable', () => {
+  const ring = { id: 'r/1', h: 10, outer: [-20, -20, 20, -20, 20, 20, -20, 20], holes: [[-5, -5, 5, -5, 5, 5, -5, 5]] };
+  const c = new Collider([ring]);
+  assert.equal(c.inside(0, 0), -1);
+  assert.ok(c.inside(10, 10) >= 0);
+});
+
+test('viewpointFor stands outside and faces the building', () => {
+  const c = new Collider([box]);
+  const v = viewpointFor(box, c, 0.35);
+  assert.equal(c.inside(v.x, v.z), -1);
+  const fx = -Math.sin(v.yaw);
+  const fz = -Math.cos(v.yaw);
+  assert.ok(fx * -v.x + fz * -v.z > 0, 'forward vector points at the center');
+});
+
+test('baked UIUC Quad: data sane, spawn open, Altgeld Hall present', () => {
+  const area = JSON.parse(readFileSync(new URL('../public/data/uiuc-quad.json', import.meta.url), 'utf8'));
+  assert.ok(area.buildings.length > 150);
+  assert.ok(area.buildings.some((b) => b.name === 'Altgeld Hall'));
+  const c = new Collider(area.buildings);
+  assert.equal(c.inside(area.spawn.x, area.spawn.z), -1, 'spawn is not inside a building');
+  const withHeight = area.buildings.filter((b) => b.outer.length >= 6 && b.h >= 2 && b.h < 200).length;
+  assert.ok(withHeight / area.buildings.length >= 0.9, 'PRD: >= 90% have a footprint and plausible height');
+});

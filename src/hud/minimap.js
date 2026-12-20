@@ -1,0 +1,112 @@
+// North-up minimap: the area is drawn once to an offscreen canvas, then each
+// frame copies the window around the player and draws a heading arrow on top.
+
+import { GROUND_COLORS } from '../scene/world.js';
+
+const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
+
+export class Minimap {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.ranges = [120, 300, 700]; // meters from center to edge
+    this.rangeIdx = 1;
+    this.map = null;
+    canvas.addEventListener('click', () => {
+      this.rangeIdx = (this.rangeIdx + 1) % this.ranges.length;
+    });
+  }
+
+  setArea(area) {
+    const extent = area.size * 0.9; // half-width drawn
+    const px = 2048;
+    const scale = px / (extent * 2); // px per meter
+    const c = document.createElement('canvas');
+    c.width = c.height = px;
+    const g = c.getContext('2d');
+    const X = (x) => (x + extent) * scale;
+    const Z = (z) => (z + extent) * scale;
+    const path = (f) => {
+      g.moveTo(X(f[0]), Z(f[1]));
+      for (let i = 2; i < f.length; i += 2) g.lineTo(X(f[i]), Z(f[i + 1]));
+      g.closePath();
+    };
+
+    g.fillStyle = css(GROUND_COLORS.base);
+    g.fillRect(0, 0, px, px);
+    for (const a of area.areas) {
+      g.beginPath();
+      path(a.outer);
+      (a.holes || []).forEach(path);
+      g.fillStyle = css(GROUND_COLORS[a.kind] ?? GROUND_COLORS.grass);
+      g.fill('evenodd');
+    }
+    g.lineCap = g.lineJoin = 'round';
+    for (const l of area.lines) {
+      g.beginPath();
+      g.moveTo(X(l.pts[0]), Z(l.pts[1]));
+      for (let i = 2; i < l.pts.length; i += 2) g.lineTo(X(l.pts[i]), Z(l.pts[i + 1]));
+      g.strokeStyle = css(GROUND_COLORS[l.kind] ?? GROUND_COLORS.path);
+      g.lineWidth = Math.max(1, l.w * scale);
+      g.stroke();
+    }
+    g.fillStyle = '#8c5a4a';
+    g.strokeStyle = '#5b3a30';
+    g.lineWidth = 1;
+    for (const b of area.buildings) {
+      g.beginPath();
+      path(b.outer);
+      (b.holes || []).forEach(path);
+      g.fill('evenodd');
+      g.stroke();
+    }
+    this.map = { canvas: c, extent, scale };
+  }
+
+  draw(x, z, yaw) {
+    const { ctx, canvas } = this;
+    const dpr = window.devicePixelRatio || 1;
+    const size = canvas.clientWidth;
+    if (canvas.width !== Math.round(size * dpr)) canvas.width = canvas.height = Math.round(size * dpr);
+    const w = canvas.width;
+    ctx.fillStyle = '#d9d3c5';
+    ctx.fillRect(0, 0, w, w);
+    if (!this.map) return;
+
+    const { extent, scale } = this.map;
+    const range = this.ranges[this.rangeIdx];
+    const k = w / (range * 2); // canvas px per meter
+    const src = range * 2 * scale;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.map.canvas, (x - range + extent) * scale, (z - range + extent) * scale, src, src, 0, 0, w, w);
+
+    // Heading arrow at the center.
+    const c = w / 2;
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate(-yaw); // yaw 0 = north = up on the map
+    ctx.beginPath();
+    const s = 7 * dpr;
+    ctx.moveTo(0, -s * 1.5);
+    ctx.lineTo(s, s);
+    ctx.lineTo(0, s * 0.4);
+    ctx.lineTo(-s, s);
+    ctx.closePath();
+    ctx.fillStyle = '#e8492f';
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2 * dpr;
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // North marker and scale.
+    ctx.fillStyle = 'rgba(20,24,32,.75)';
+    ctx.font = `600 ${11 * dpr}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('N', c, 13 * dpr);
+    // Scale bar at the bottom center, the only part of the bottom edge the round mask shows.
+    const bar = Math.round(range / 2.5 / 10) * 10 || 10;
+    ctx.fillRect(c - (bar * k) / 2, w - 12 * dpr, bar * k, 3 * dpr);
+    ctx.fillText(`${bar} m`, c, w - 17 * dpr);
+  }
+}
