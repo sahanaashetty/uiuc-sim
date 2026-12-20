@@ -98,7 +98,7 @@ export function buildingHeights(tags, override) {
       source = 'default';
     }
   }
-  let min = parseLength(tags.min_height);
+  let min = parseLength(o.min ?? tags.min_height);
   const minLevel = parseFloat(tags['building:min_level']) || 0;
   if (!(min >= 0)) min = minLevel > 0 ? minLevel * LEVEL_HEIGHT : 0;
   // A "roof" building is a canopy: a thin slab you can walk under.
@@ -108,6 +108,22 @@ export function buildingHeights(tags, override) {
   // Floors of windows on the walls (above min_level, excluding roof levels).
   const floors = levels > 0 ? Math.max(1, Math.round(levels - minLevel)) : 0;
   return { h, min, canopy, source, floors };
+}
+
+// Per-building appearance a place file can set (researched from photos):
+// wall (facade style), tint, trim, plinth, plinthColor, base {h, wall, tint},
+// belts [heights], quoins, eave {overhang, h, color}, cornice, floors, wallTop,
+// roof (shape), roofH, run, roofColor, dormers {spacing, w, h, color, style},
+// chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...].
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features'];
+
+/** The look for one building: place-wide defaults for its type, then its own override. */
+function lookFor(override, typeDefault, tags) {
+  const out = {};
+  // A mapped material beats a place-wide default style.
+  if (typeDefault && !tags['building:material']) for (const k of LOOK_KEYS) if (typeDefault[k] != null) out[k] = typeDefault[k];
+  if (override) for (const k of LOOK_KEYS) if (override[k] != null) out[k] = override[k];
+  return Object.keys(out).length ? out : null;
 }
 
 // OSM colour names that show up on buildings and roofs.
@@ -385,11 +401,13 @@ const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
 
 /**
  * @param {object} raw     Overpass JSON ({ elements: [...] }) fetched with `out geom`
- * @param {object} opts    { center: {lat, lon}, name, size, overrides: { [osm id or name]: {levels|height|material|skip} } }
+ * @param {object} opts    { center: {lat, lon}, name, size,
+ *                          overrides: { [osm id or name]: {levels|height|min|material|skip, ...look} },
+ *                          defaults: { [building type]: look } }  (looks: see LOOK_KEYS)
  * @returns {object} area  compact projected data, see README "Area data format"
  */
 export function processOverpass(raw, opts) {
-  const { center, name = 'Unnamed place', size = 1000, overrides = {} } = opts;
+  const { center, name = 'Unnamed place', size = 1000, overrides = {}, defaults = {} } = opts;
   const proj = makeProjection(center.lat, center.lon);
   const toPts = (geom) => (geom || []).filter(Boolean).map((g) => proj.toLocal(g.lat, g.lon));
   const limit = size * 0.75; // keep features that reach within this distance of the center
@@ -466,6 +484,8 @@ export function processOverpass(raw, opts) {
       if (roofH > 0) b.roofH = r1(roofH);
       if (floors) b.floors = floors;
       if (source === 'height') b.hTag = 1; // the height tag includes the roof
+      const look = lookFor(override, isPart ? null : defaults[tags.building] || null, tags);
+      if (look) b.look = look;
       if (isPart) {
         parts.push(b);
         continue;

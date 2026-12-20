@@ -20,6 +20,12 @@ export const FACADES = {
   housing: { bay: 3.2, floor: 3.0 },
   parking: { bay: 5.4, floor: 3.1 },
   industrial: { bay: 6.0, floor: 4.5 },
+  // Historic campus styles, drawn from photos of the UIUC Quad buildings.
+  georgian: { bay: 3.3, floor: 4.0 }, // red brick, white six-over-six sashes, keystone lintels
+  classical: { bay: 3.6, floor: 4.3 }, // red-brown brick, tall windows in limestone surrounds
+  romanesque: { bay: 4.2, floor: 4.6 }, // rock-faced sandstone, paired round-arched windows
+  victorian: { bay: 3.2, floor: 4.3 }, // bright red brick, arched windows with cream stone hoods
+  rubble: { bay: 3.6, floor: 4.4 }, // rusticated grey limestone ground floor, arched windows
 };
 export const FACADE_BAYS_PER_TILE = BAYS;
 export const FACADE_FLOORS_PER_TILE = FLOORS;
@@ -39,8 +45,13 @@ function shade(hex, k) {
   return `#${c.getHexString()}`;
 }
 
+// Masonry styles also get a window-free map for towers, gables, chimneys and piers.
+const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble']);
+let noWindows = false;
+
 /** Calls fn(x, yTop, cellW, cellH, floorIndex, bayIndex) for each window cell, floor 0 at the bottom. */
 function eachCell(fn) {
+  if (noWindows) return;
   const cw = TILE_W / BAYS;
   const ch = TILE_H / FLOORS;
   for (let f = 0; f < FLOORS; f++) for (let b = 0; b < BAYS; b++) fn(b * cw, TILE_H - (f + 1) * ch, cw, ch, f, b);
@@ -206,6 +217,184 @@ const DRAW = {
   },
 };
 
+/** Flemish bond: stretchers alternating with darker headers, as on Georgian Revival walls. */
+function flemishWall(g, base, r) {
+  g.fillStyle = shade(base, 0.8);
+  g.fillRect(0, 0, TILE_W, TILE_H);
+  const course = 2.6, S = 8.4, Hd = 4.2;
+  for (let row = 0, y = 0; y < TILE_H; row++, y += course) {
+    let x = row % 2 ? -(S + Hd) / 2 : 0;
+    for (let k = 0; x < TILE_W; k++) {
+      const header = k % 2 === 1;
+      const w = header ? Hd : S;
+      const kk = (header ? 0.8 : 0.92) + r() * 0.18;
+      g.fillStyle = shade(base, kk);
+      g.fillRect(x + 0.35, y, w - 0.7, course - 0.6);
+      x += w;
+    }
+  }
+  g.fillStyle = 'rgba(232,224,206,.25)';
+  for (let y = course - 0.6; y < TILE_H; y += course) g.fillRect(0, y, TILE_W, 0.6);
+}
+
+/** Rock-faced stone blocks: each with a lit top-left edge, a shadowed lower edge and a pitted face. */
+function roughStone(g, base, r, { course = 15, minLen = 24, maxLen = 52, regular = false } = {}) {
+  g.fillStyle = shade(base, 0.55);
+  g.fillRect(0, 0, TILE_W, TILE_H);
+  for (let y = 0, row = 0; y < TILE_H; row++) {
+    const h = regular ? course : course * (0.7 + r() * 0.6);
+    let x = -r() * maxLen;
+    while (x < TILE_W) {
+      const w = minLen + r() * (maxLen - minLen);
+      const k = 0.84 + r() * 0.3;
+      g.fillStyle = shade(base, k);
+      g.fillRect(x + 1, y + 1, w - 2, h - 2);
+      g.fillStyle = 'rgba(255,248,235,.20)';
+      g.fillRect(x + 1, y + 1, w - 2, 1.6);
+      g.fillRect(x + 1, y + 1, 1.6, h - 2);
+      g.fillStyle = 'rgba(0,0,0,.28)';
+      g.fillRect(x + 1, y + h - 3, w - 2, 2);
+      g.fillRect(x + w - 3, y + 1, 2, h - 2);
+      for (let i = 0; i < (w * h) / 40; i++) {
+        g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,.16)' : 'rgba(255,250,240,.12)';
+        g.fillRect(x + 2 + r() * (w - 4), y + 2 + r() * (h - 4), 1 + r() * 2.5, 1 + r() * 2);
+      }
+      x += w;
+    }
+    y += h;
+  }
+}
+
+/** Traces a round- (rise = w/2) or segmental-arched opening's outline. */
+function archPath(g, x, y, w, h, rise) {
+  const r = (w * w) / (8 * rise) + rise / 2; // circle through the springing points and the crown
+  const cy = y + r;
+  const a = Math.asin(Math.min(1, w / 2 / r));
+  g.beginPath();
+  g.moveTo(x, y + h);
+  g.lineTo(x, y + rise);
+  g.arc(x + w / 2, cy, r, -Math.PI / 2 - a, -Math.PI / 2 + a);
+  g.lineTo(x + w, y + h);
+  g.closePath();
+}
+
+function sash(g, wx, wy, ww, wh, frame, cols, rows) {
+  g.strokeStyle = frame;
+  g.lineWidth = 3;
+  g.strokeRect(wx + 1.5, wy + 1.5, ww - 3, wh - 3);
+  g.fillStyle = frame;
+  g.fillRect(wx, wy + wh / 2 - 2, ww, 4); // meeting rail
+  for (let k = 1; k < cols; k++) g.fillRect(wx + (k * ww) / cols - 0.8, wy, 1.6, wh);
+  for (let half = 0; half < 2; half++)
+    for (let k = 1; k < rows; k++) g.fillRect(wx, wy + (half * wh) / 2 + (k * wh) / 2 / rows - 0.7, ww, 1.4);
+}
+
+Object.assign(DRAW, {
+  georgian(g, spec, r, lit, emissive) {
+    flemishWall(g, '#a8553c', r);
+    eachCell((x, y, cw, ch) => {
+      const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.3, 2.4, 0.85);
+      g.fillStyle = '#e9e4d8';
+      g.fillRect(wx - 6, wy + wh, ww + 12, 4.5); // sill
+      g.beginPath(); // splayed flat-arch lintel with a keystone
+      g.moveTo(wx - 8, wy - 13); g.lineTo(wx + ww + 8, wy - 13); g.lineTo(wx + ww + 3, wy - 1); g.lineTo(wx - 3, wy - 1);
+      g.closePath();
+      g.fill();
+      g.fillStyle = '#f1ede3';
+      g.fillRect(wx + ww / 2 - 4.5, wy - 16, 9, 15);
+      g.fillStyle = 'rgba(40,22,15,.55)';
+      g.fillRect(wx - 2, wy - 1, ww + 4, wh + 2);
+      lit(wx, wy, ww, wh) || glass(g, wx, wy, ww, wh, r);
+      sash(g, wx, wy, ww, wh, '#f5f3ee', 3, 2);
+      emissive(wx, wy, ww, wh);
+    });
+  },
+  classical(g, spec, r, lit, emissive) {
+    brickWall(g, '#8e4434', r);
+    eachCell((x, y, cw, ch) => {
+      const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.5, 2.55, 0.95);
+      g.fillStyle = '#dcd5c5';
+      g.fillRect(wx - 7, wy - 9, ww + 14, wh + 9 + 6); // limestone surround and sill
+      g.fillStyle = '#e6e0d2';
+      g.fillRect(wx - 10, wy - 13, ww + 20, 5); // cornice-like head
+      g.fillStyle = 'rgba(0,0,0,.18)';
+      g.fillRect(wx - 7, wy + wh + 6, ww + 14, 2);
+      g.fillStyle = 'rgba(40,24,18,.6)';
+      g.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      lit(wx, wy, ww, wh) || glass(g, wx, wy, ww, wh, r);
+      sash(g, wx, wy, ww, wh, '#ece6d6', 2, 1);
+      emissive(wx, wy, ww, wh);
+    });
+  },
+  romanesque(g, spec, r, lit, emissive) {
+    roughStone(g, '#8b8076', r);
+    eachCell((x, y, cw, ch) => {
+      const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 2.1, 2.7, 0.9);
+      const gap = 7, aw = (ww - gap) / 2, rise = aw / 2;
+      for (const k of [0, 1]) {
+        const ax = wx + k * (aw + gap);
+        g.fillStyle = '#a29683'; // voussoirs
+        archPath(g, ax - 6, wy - 6, aw + 12, wh + 6, rise + 6);
+        g.fill();
+        g.save();
+        archPath(g, ax, wy, aw, wh, rise);
+        g.clip();
+        lit(ax, wy, aw, wh) || glass(g, ax, wy, aw, wh, r);
+        g.fillStyle = '#2c2925';
+        g.fillRect(ax + aw / 2 - 1.2, wy, 2.4, wh);
+        g.fillRect(ax, wy + rise + 2, aw, 2.4);
+        g.fillRect(ax, wy + wh * 0.66, aw, 2.4);
+        g.restore();
+        emissive(ax, wy + rise, aw, wh - rise);
+      }
+      g.fillStyle = '#a29683';
+      g.fillRect(wx + aw, wy + rise - 2, gap, wh - rise + 2); // central colonnette
+      g.fillRect(wx - 8, wy + wh, ww + 16, 5); // sill
+    });
+  },
+  victorian(g, spec, r, lit, emissive) {
+    brickWall(g, '#a84a3a', r);
+    eachCell((x, y, cw, ch) => {
+      const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.15, 2.45, 0.9);
+      const rise = ww * 0.22;
+      g.fillStyle = '#e4d6b6'; // cream stone hood and sill
+      archPath(g, wx - 6, wy - 8, ww + 12, 20, rise + 4);
+      g.fill();
+      g.fillRect(wx + ww / 2 - 4, wy - 11, 8, 12);
+      g.fillRect(wx - 5, wy + wh, ww + 10, 5);
+      g.fillStyle = 'rgba(40,20,15,.55)';
+      archPath(g, wx - 2, wy - 1, ww + 4, wh + 2, rise);
+      g.fill();
+      g.save();
+      archPath(g, wx, wy, ww, wh, rise);
+      g.clip();
+      lit(wx, wy, ww, wh) || glass(g, wx, wy, ww, wh, r);
+      g.restore();
+      sash(g, wx, wy + rise, ww, wh - rise, '#f2efe7', 2, 1);
+      emissive(wx, wy + rise, ww, wh - rise);
+    });
+  },
+  rubble(g, spec, r, lit, emissive) {
+    roughStone(g, '#b7b0a3', r, { course: 16, minLen: 30, maxLen: 60, regular: true });
+    eachCell((x, y, cw, ch) => {
+      const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.3, 2.1, 1.0);
+      g.fillStyle = '#cbc5b8';
+      archPath(g, wx - 8, wy - 8, ww + 16, wh + 8, ww / 2 + 8);
+      g.fill();
+      g.fillStyle = 'rgba(30,26,22,.6)';
+      archPath(g, wx - 2, wy - 2, ww + 4, wh + 2, ww / 2 + 2);
+      g.fill();
+      g.save();
+      archPath(g, wx, wy, ww, wh, ww / 2);
+      g.clip();
+      lit(wx, wy, ww, wh) || glass(g, wx, wy, ww, wh, r);
+      g.restore();
+      sash(g, wx, wy + ww / 2, ww, wh - ww / 2, '#e8e3d8', 2, 1);
+      emissive(wx, wy + ww / 2, ww, wh - ww / 2);
+    });
+  },
+});
+
 function classicWindows(g, spec, r, lit, emissive, frame, stone) {
   eachCell((x, y, cw, ch) => {
     const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.25, 2.15, 0.9);
@@ -231,12 +420,13 @@ function classicWindows(g, spec, r, lit, emissive, frame, stone) {
  * Builds { map, emissiveMap } canvas textures for every facade style. The emissive
  * map lights a random share of windows for night mode.
  */
-export function makeFacadeTextures(anisotropy = 4) {
+export function makeFacadeTextures(anisotropy = 4, scale = 1) {
   const out = {};
   let seed = 11;
   for (const [style, spec] of Object.entries(FACADES)) {
     const r = rng(seed++ * 7919);
-    const [c, g] = canvas(TILE_W, TILE_H);
+    const [c, g] = canvas(TILE_W * scale, TILE_H * scale);
+    g.scale(scale, scale); // all drawing stays in 512 x 256 tile units
     const [ec, eg] = canvas(TILE_W, TILE_H);
     eg.fillStyle = '#000';
     eg.fillRect(0, 0, TILE_W, TILE_H);
@@ -267,12 +457,22 @@ export function makeFacadeTextures(anisotropy = 4) {
     DRAW[style](g, spec, r, lit, emissive);
     const map = new THREE.CanvasTexture(c);
     const emissiveMap = new THREE.CanvasTexture(ec);
-    for (const t of [map, emissiveMap]) {
+    let plainMap = null;
+    if (MASONRY.has(style)) {
+      const [pc, pg] = canvas(TILE_W * scale, TILE_H * scale);
+      pg.scale(scale, scale);
+      noWindows = true;
+      DRAW[style](pg, spec, rng((seed - 1) * 7919), () => false, () => {});
+      noWindows = false;
+      plainMap = new THREE.CanvasTexture(pc);
+    }
+    for (const t of [map, emissiveMap, plainMap]) {
+      if (!t) continue;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.colorSpace = THREE.SRGBColorSpace;
       t.anisotropy = anisotropy;
     }
-    out[style] = { map, emissiveMap, spec };
+    out[style] = { map, emissiveMap, plainMap, spec };
   }
   return out;
 }

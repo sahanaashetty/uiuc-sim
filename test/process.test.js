@@ -170,3 +170,43 @@ test('processOverpass v2: parts, doors, trees, props and fence gaps', () => {
     assert.ok(zs.every((z) => z < 28.6 || z > 31.4), `gap clears the 2.4 m path: ${zs}`);
   }
 });
+
+test('place files give buildings researched looks: type defaults, then per-building overrides', () => {
+  const center = { lat: 40, lon: -88 };
+  const proj = makeProjection(center.lat, center.lon);
+  const pt = (x, z) => {
+    const [lat, lon] = proj.toLatLon(x, z);
+    return { lat, lon };
+  };
+  const way = (id, tags, pts) => ({ type: 'way', id, tags, geometry: pts.map(([x, z]) => pt(x, z)) });
+  const square = (cx, cz, r) => [[cx - r, cz - r], [cx + r, cz - r], [cx + r, cz + r], [cx - r, cz + r], [cx - r, cz - r]];
+  const raw = {
+    elements: [
+      way(1, { building: 'university', name: 'Old Main' }, square(0, 0, 10)),
+      way(2, { building: 'university', 'building:material': 'concrete' }, square(60, 0, 10)),
+      way(3, { building: 'university', name: 'Landmark' }, square(0, 60, 10)),
+      way(4, { 'building:part': 'yes', name: 'Old Tower', height: '30' }, square(0, 60, 3)),
+      way(5, { building: 'house' }, square(-60, 0, 5)),
+    ],
+  };
+  const area = processOverpass(raw, {
+    center,
+    size: 400,
+    defaults: { university: { wall: 'classical' } },
+    overrides: {
+      Landmark: { height: 20, wallTop: 14, wall: 'georgian', roof: 'hipped', roofColor: 'slate', features: [{ type: 'cupola', at: [0, 60] }], note: 'not copied' },
+      'Old Tower': { skip: true },
+    },
+  });
+  const byId = (id) => area.buildings.find((b) => b.id === `way/${id}`);
+  assert.deepEqual(byId(1).look, { wall: 'classical' }, 'type default applies');
+  assert.equal(byId(2).look, undefined, 'a mapped material beats the place default');
+  const l = byId(3);
+  assert.equal(l.h, 20);
+  assert.equal(l.look.wall, 'georgian');
+  assert.equal(l.look.wallTop, 14);
+  assert.equal(l.look.features[0].type, 'cupola');
+  assert.equal(l.look.note, undefined, 'notes stay in the place file');
+  assert.equal(byId(5).look, undefined, 'other building types keep generic looks');
+  assert.ok(!(area.parts || []).some((p) => p.name === 'Old Tower'), 'parts can be skipped by name');
+});

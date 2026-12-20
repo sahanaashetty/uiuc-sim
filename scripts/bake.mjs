@@ -51,7 +51,7 @@ const raw = rawPath
   : await fetchOverpass(overpassQuery(bboxAround(place.center.lat, place.center.lon, size)));
 if (flag('--save-raw')) await writeFile(flag('--save-raw'), JSON.stringify(raw));
 
-const area = processOverpass(raw, { center: place.center, name: place.name, size, overrides: place.overrides });
+const area = processOverpass(raw, { center: place.center, name: place.name, size, overrides: place.overrides, defaults: place.defaults });
 area.id = id;
 
 if (place.spawn) {

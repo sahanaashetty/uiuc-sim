@@ -9,10 +9,19 @@ import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
 import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures } from './textures.js';
+import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney } from './features.js';
 
 const col = (hex) => new THREE.Color(hex);
-const TRIM = { brick: '#e4dccb', buff: '#ece4d2', stone: '#d9ccb0', concrete: '#d2cec5', glass: '#b6bdc1', housing: '#f2eee6', parking: '#c3bfb6', industrial: '#8d9295' };
-const PLINTH = { brick: '#b0a38c', buff: '#b7ab95', stone: '#a5977c', concrete: '#a7a39a', glass: '#59636a', housing: '#8c877d', parking: '#a5a198', industrial: '#7b8083' };
+const TRIM = {
+  brick: '#e4dccb', buff: '#ece4d2', stone: '#d9ccb0', concrete: '#d2cec5', glass: '#b6bdc1', housing: '#f2eee6', parking: '#c3bfb6', industrial: '#8d9295',
+  georgian: '#f1eee6', classical: '#e2dccd', romanesque: '#9b8e7b', victorian: '#e4d6b6', rubble: '#d5cfc2',
+};
+const PLINTH = {
+  brick: '#b0a38c', buff: '#b7ab95', stone: '#a5977c', concrete: '#a7a39a', glass: '#59636a', housing: '#8c877d', parking: '#a5a198', industrial: '#7b8083',
+  georgian: '#cfc6b4', classical: '#cdc5b3', romanesque: '#7f7362', victorian: '#b9b09f', rubble: '#a9a294',
+};
+const BRICK_STYLES = new Set(['brick', 'buff', 'georgian', 'classical', 'victorian']);
+const NO_TINT = new Set(['brick', 'buff', 'glass', 'parking', 'georgian', 'classical', 'victorian', 'romanesque', 'rubble']);
 const HOUSE_USES = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'cabin', 'farm', 'static_caravan']);
 const PITCHED_USES = new Set([...HOUSE_USES, 'church', 'chapel', 'shed', 'garage', 'barn', 'hut', 'kiosk']);
 
@@ -50,6 +59,8 @@ function roofShapeFor(b, area) {
 }
 
 function roofColour(b, shape, r) {
+  const want = b.look?.roofColor;
+  if (want) return col(ROOF_MATERIALS[want] || want);
   if (b.roofCol) return col(b.roofCol).lerp(col('#8a8a85'), 0.25);
   if (/copper/.test(b.roofMat || '')) return col('#5f9a88');
   if (/dome|onion/.test(shape)) return col('#6a9b8b');
@@ -67,66 +78,83 @@ function roofColour(b, shape, r) {
 function wallTint(b, style, r) {
   const k = 0.92 + r() * 0.14;
   const c = new THREE.Color(k, k * (0.985 + r() * 0.02), k * (0.96 + r() * 0.05));
-  if (b.col && !['brick', 'buff', 'glass', 'parking'].includes(style)) c.multiply(col(b.col).lerp(new THREE.Color(1, 1, 1), 0.35));
+  if (b.look?.tint) return c.lerp(new THREE.Color(1, 1, 1), 0.7).multiply(col(b.look.tint));
+  if (b.col && !NO_TINT.has(style)) c.multiply(col(b.col).lerp(new THREE.Color(1, 1, 1), 0.35));
   return c;
 }
 
-/** Builds every visible building and part. Returns { group, setNight, triangles }. */
-export function buildBuildings(area, { anisotropy = 4 } = {}) {
-  const textures = makeFacadeTextures(anisotropy);
+/** Builds every visible building and part. Returns { group, setNight, triangles, circles }. */
+export function buildBuildings(area, { anisotropy = 4, quality = 'high' } = {}) {
+  const textures = makeFacadeTextures(anisotropy, quality === 'high' ? 2 : 1);
   const roofTex = makeRoofTextures(anisotropy);
   const roofs = { flat: new GeoBuilder(), pitched: new GeoBuilder() };
   const roofMats = {
     flat: new THREE.MeshLambertMaterial({ map: roofTex.flat, vertexColors: true }),
     pitched: new THREE.MeshLambertMaterial({ map: roofTex.shingle, vertexColors: true }),
   };
-  const facade = {};
-  const facadeMats = {};
-  for (const [style, t] of Object.entries(textures)) {
-    facade[style] = new GeoBuilder();
-    facadeMats[style] = new THREE.MeshLambertMaterial({
-      map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true,
-    });
-  }
-  const plain = new GeoBuilder();
-  const plainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const facadeB = {};
+  const masonryB = {};
+  const B = {
+    plain: new GeoBuilder(),
+    roofs,
+    circles: [],
+    facade: (style) => (facadeB[style] ||= new GeoBuilder()),
+    masonry: (style) => (masonryB[textures[style]?.plainMap ? style : 'brick'] ||= new GeoBuilder()),
+  };
 
   const visible = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
   for (const b of visible) {
     try {
-      addBuilding(b, facade, plain, roofs);
+      addBuilding(b, B);
     } catch (err) {
       console.warn('skipped building', b.id, err);
     }
   }
-  addDoors(area.doors || [], plain);
+  addDoors(area.doors || [], B.plain);
 
   const group = new THREE.Group();
   group.name = 'buildings';
-  let triangles = plain.triangles;
-  for (const [style, gb] of Object.entries(facade)) {
+  let triangles = B.plain.triangles;
+  const facadeMats = [];
+  for (const [style, gb] of Object.entries(facadeB)) {
+    const t = textures[style];
+    const mat = new THREE.MeshLambertMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true });
+    facadeMats.push(mat);
     triangles += gb.triangles;
-    const m = gb.mesh(facadeMats[style], { name: `facade-${style}` });
+    const m = gb.mesh(mat, { name: `facade-${style}` });
     if (m) group.add(m);
   }
-  const pm = plain.mesh(plainMat, { name: 'building-trim-doors' });
+  for (const [style, gb] of Object.entries(masonryB)) {
+    triangles += gb.triangles;
+    const m = gb.mesh(new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true }), { name: `masonry-${style}` });
+    if (m) group.add(m);
+  }
+  const pm = B.plain.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), { name: 'building-trim-doors' });
   if (pm) group.add(pm);
   for (const [kind, gb] of Object.entries(roofs)) {
     triangles += gb.triangles;
     const m = gb.mesh(roofMats[kind], { name: `roofs-${kind}` });
     if (m) group.add(m);
   }
+  // Textures for styles no building used are never uploaded; free them.
+  for (const [style, t] of Object.entries(textures)) {
+    if (!facadeB[style]) [t.map, t.emissiveMap].forEach((x) => x.dispose());
+    if (t.plainMap && !masonryB[style]) t.plainMap.dispose();
+  }
 
   return {
     group,
     triangles,
+    circles: B.circles,
     setNight(night) {
-      for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
+      for (const m of facadeMats) m.emissiveIntensity = night ? 0.95 : 0;
     },
   };
 }
 
-function addBuilding(b, facade, plain, roofs) {
+function addBuilding(b, B) {
+  const { plain, roofs } = B;
+  const look = b.look || {};
   const r = rng(hashString(b.id));
   let outer = toPairs(b.outer);
   let holes = (b.holes || []).map(toPairs);
@@ -137,49 +165,84 @@ function addBuilding(b, facade, plain, roofs) {
   }
   const rings = [outer, ...holes];
   const area = Math.abs(signedArea(outer)) - holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0);
-  const style = facadeStyle(b, r);
+  const style = look.wall && FACADES[look.wall] ? look.wall : facadeStyle(b, r);
   const spec = FACADES[style];
   const min = b.min || 0;
-  let shape = roofShapeFor(b, area);
-  if (holes.length && shape !== 'flat') shape = 'flat'; // pitched roofs over courtyards: keep it simple
+  let shape = look.roof || roofShapeFor(b, area);
+  // Pitched roofs over courtyards only when a place file asks for one (the courts stay open as light wells).
+  if (holes.length && !look.roof && !/^(flat|skillion|dome|onion|round)$/.test(shape)) shape = 'flat';
   const roofC = roofColour(b, shape, r);
-  const trim = col(TRIM[style]).multiplyScalar(0.94 + r() * 0.08);
+  const trim = look.trim ? col(look.trim) : col(TRIM[style]).multiplyScalar(0.94 + r() * 0.08);
   const tint = wallTint(b, style, r);
+  const neutral = new THREE.Color(0.97, 0.97, 0.97);
 
   // Roof height and where the walls stop.
   const [cx, cz] = centroid(outer);
   const eqR = Math.sqrt(Math.max(area, 1) / Math.PI);
+  // A pitched roof can follow a simplified outline, so small bumps (a turret, a bay) don't stop it.
+  const roofRing = look.roofSimplify ? simplifyClosed(outer, look.roofSimplify) : outer;
   let roofH = 0;
   let inset = null;
-  if (/dome|onion|round/.test(shape)) roofH = b.roofH || (shape === 'round' ? eqR * 0.45 : eqR * (eqR > 10 ? 0.6 : 0.9));
+  if (/dome|onion|round/.test(shape)) roofH = look.roofH || b.roofH || (shape === 'round' ? eqR * 0.45 : eqR * (eqR > 10 ? 0.6 : 0.9));
   else if (shape !== 'flat' && shape !== 'skillion') {
-    const xs = outer.map((p) => p[0]);
-    const zs = outer.map((p) => p[1]);
+    const xs = roofRing.map((p) => p[0]);
+    const zs = roofRing.map((p) => p[1]);
     const maxD = Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2;
-    inset = maxInset(outer, maxD);
+    inset = maxInset(roofRing, maxD);
     if (inset.d < 0.4 || !inset.ring) shape = 'flat';
-    else roofH = b.roofH || (shape === 'pyramidal' ? Math.min(inset.d * 1.5, 14) : Math.min(Math.max(inset.d * 0.75, 1.4), 7));
+    else {
+      // Wide buildings get a band of pitched roof around a flat top, not one huge shallow pyramid;
+      // a mansard is a short, steep band.
+      const want = look.run ?? (shape === 'mansard' ? 1.7 : shape !== 'pyramidal' && inset.d > 9 ? 7.5 : inset.d);
+      if (want < inset.d - 0.05) {
+        const ring = offsetRing(roofRing, -want);
+        if (ring) inset = { d: want, ring };
+      }
+      roofH = look.roofH || b.roofH || (shape === 'pyramidal' ? Math.min(inset.d * 1.5, 14) : shape === 'mansard' ? 4.2 : Math.min(Math.max(inset.d * 0.8, 1.4), 7));
+    }
   }
   const top = b.h;
-  let wallTop = b.roofOnly ? min : b.hTag || b.roofH ? top - roofH : top;
-  if (!b.roofOnly && wallTop < min + 1) wallTop = Math.min(top, min + 1);
+  let wallTop = look.wallTop ?? (b.roofOnly ? min : b.hTag || b.roofH ? top - roofH : top);
+  if (!b.roofOnly && wallTop < min + 1) wallTop = Math.min(Math.max(top, min + 1), min + 1);
 
   const wallH = wallTop - min;
   const flatRoof = shape === 'flat' || shape === 'skillion';
   const tall = wallTop > 6 && !b.canopy;
   let parapet = false;
+  let ridgeY = wallTop;
+  const baseH = look.base && wallH > 6 ? Math.min(look.base.h ?? 4.4, wallH - 3) : 0;
+  const baseStyle = baseH ? (FACADES[look.base.wall] ? look.base.wall : 'rubble') : null;
+  const facadeOf = (st) => (b.canopy ? plain : B.facade(st));
+  const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
+
+  // Window floors for the main (above-base) wall, honouring the mapped or researched count.
+  const mainY0 = min + baseH;
+  let floorH = spec.floor;
+  if (!b.roofOnly && wallH > 0.2) {
+    const mainH = wallTop - mainY0;
+    let floors = Math.max(1, (look.floors || b.floors || 0) - (baseH ? 1 : 0)) || Math.max(1, Math.round(mainH / spec.floor));
+    if (!look.floors && (mainH / floors > spec.floor * 1.7 || mainH / floors < spec.floor * 0.55)) floors = Math.max(1, Math.round(mainH / spec.floor));
+    floorH = mainH / floors;
+  }
+  const v = (y) => (y - mainY0) / floorH / FLOORS;
+  /** Wall with whole window bays (or plain wall when too short for a window). */
+  const facadeWall = (st, p, q, y0, y1, n, tintC = tint, vf = v) => {
+    const sp = FACADES[st];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (len < sp.bay * 0.55) facadeOf(st).wall(p, q, y0, y1, tintC, n, PLAIN_U[0], PLAIN_U[1], vf(y0), vf(y1));
+    else {
+      const bays = Math.max(1, Math.round(len / sp.bay));
+      facadeOf(st).wall(p, q, y0, y1, tintC, n, uOff, uOff + bays / BAYS, vf(y0), vf(y1));
+    }
+  };
 
   if (!b.roofOnly && wallH > 0.2) {
-    const hasPlinth = min < 0.5 && wallH > 4 && !['glass', 'parking', 'industrial'].includes(style);
-    const plinthC = col(PLINTH[style]);
-    const corniceY = tall && flatRoof ? wallTop - 0.55 : wallTop;
-    // Use the mapped floor count unless it's implausible (inconsistent tags).
-    let floors = b.floors || Math.max(1, Math.round(wallH / spec.floor));
-    if (wallH / floors > spec.floor * 1.7 || wallH / floors < spec.floor * 0.55) floors = Math.max(1, Math.round(wallH / spec.floor));
-    const floorH = wallH / floors;
-    const v = (y) => (y - min) / floorH / FLOORS;
-    const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
-    const gb = b.canopy ? plain : facade[style];
+    const plinthH = baseH ? 0 : look.plinth ?? 0.85;
+    const hasPlinth = plinthH > 0 && min < 0.5 && wallH > 4 && !['glass', 'parking', 'industrial'].includes(style);
+    const plinthC = col(look.plinthColor || PLINTH[style]);
+    const corniceY = tall && flatRoof && !look.eave ? wallTop - 0.55 : wallTop;
+    const baseTint = look.base?.tint ? col(look.base.tint) : neutral;
+    const vb = (y) => (y - min) / Math.max(baseH, 0.1) / FLOORS;
 
     rings.forEach((ring, ri) => {
       const normals = edgeNormals(ring, ri > 0);
@@ -187,24 +250,46 @@ function addBuilding(b, facade, plain, roofs) {
         const p = ring[i];
         const q = ring[(i + 1) % ring.length];
         const n = normals[i];
-        const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
         let y0 = min;
         if (hasPlinth) {
-          plain.wall(p, q, y0, y0 + 0.85, plinthC, n);
-          y0 += 0.85;
+          plain.wall(p, q, y0, y0 + plinthH, plinthC, n);
+          y0 += plinthH;
         }
-        if (b.canopy) {
-          plain.wall(p, q, y0, wallTop, trim, n);
-        } else if (len < spec.bay * 0.55) {
-          gb.wall(p, q, y0, corniceY, tint, n, PLAIN_U[0], PLAIN_U[1], v(y0), v(corniceY));
-        } else {
-          const bays = Math.max(1, Math.round(len / spec.bay));
-          gb.wall(p, q, y0, corniceY, tint, n, uOff, uOff + bays / BAYS, v(y0), v(corniceY));
+        if (baseH) {
+          facadeWall(baseStyle, p, q, y0, mainY0, n, baseTint, vb);
+          y0 = mainY0;
         }
+        if (b.canopy) plain.wall(p, q, y0, wallTop, trim, n);
+        else facadeWall(style, p, q, y0, corniceY, n);
       }
     });
 
-    if (tall && flatRoof) {
+    if (baseH) band(plain, rings, mainY0 - 0.12, 0.34, 0.1, trim); // water table over the stone base
+    for (const y of look.belts || []) if (min + y > mainY0 + 0.5 && min + y < corniceY - 0.5) band(plain, rings, min + y, 0.3, 0.07, trim);
+    if (look.quoins) quoins(plain, outer, min + (hasPlinth ? plinthH : 0) + baseH, corniceY - 0.1, look.quoins === true ? trim : col(look.quoins));
+
+    if (tall && flatRoof && look.eave) {
+      // Deep projecting eave (e.g. a copper cornice) over a flat roof.
+      const ov = look.eave.overhang ?? 1.2;
+      const eh = look.eave.h ?? 0.45;
+      const ec = col(look.eave.color || trim);
+      const outs = rings.map((ring, ri) => offsetRing(ring, ov, ri > 0));
+      if (outs.every(Boolean)) {
+        band(plain, rings, wallTop - 0.7, 0.7, 0.05, trim);
+        rings.forEach((ring, ri) => {
+          const o = outs[ri];
+          const normals = edgeNormals(ring, ri > 0);
+          for (let i = 0; i < ring.length; i++) {
+            const j = (i + 1) % ring.length;
+            plain.wall(o[i], o[j], wallTop, wallTop + eh, ec, normals[i]);
+            plain.quad([ring[i][0], wallTop, ring[i][1]], [ring[j][0], wallTop, ring[j][1]], [o[j][0], wallTop, o[j][1]], [o[i][0], wallTop, o[i][1]], ec.clone().multiplyScalar(0.6), [0, -1, 0]);
+          }
+        });
+        roofs.flat.cap(outs, wallTop + eh, roofC);
+        parapet = true;
+        ridgeY = wallTop + eh;
+      }
+    } else if (tall && flatRoof) {
       // Projecting cornice, then a parapet with a coping and an inner face.
       const capY = wallTop + 0.75;
       rings.forEach((ring, ri) => {
@@ -222,7 +307,7 @@ function addBuilding(b, facade, plain, roofs) {
           } else {
             plain.wall(ring[i], ring[j], corniceY, corniceY + 0.38, trim, n);
           }
-          facade[style].wall(ring[i], ring[j], corniceY + 0.38, capY, tint, n, PLAIN_U[0], PLAIN_U[1], v(corniceY + 0.38), v(capY));
+          B.facade(style).wall(ring[i], ring[j], corniceY + 0.38, capY, tint, n, PLAIN_U[0], PLAIN_U[1], v(corniceY + 0.38), v(capY));
           if (inner) {
             plain.quad([ring[i][0], capY, ring[i][1]], [ring[j][0], capY, ring[j][1]], [inner[j][0], capY, inner[j][1]], [inner[i][0], capY, inner[i][1]], trim, [0, 1, 0]);
             plain.wall(inner[i], inner[j], wallTop, capY, trim.clone().multiplyScalar(0.85), [-n[0], -n[1]]);
@@ -233,7 +318,10 @@ function addBuilding(b, facade, plain, roofs) {
       if (innerRings.every(Boolean)) roofs.flat.cap(innerRings, wallTop + 0.02, roofC);
       else roofs.flat.cap(rings, capY, roofC);
       parapet = true;
-      addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
+      ridgeY = capY;
+      if (!look.wall) addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
+    } else if (tall && !flatRoof && !/dome|onion|round/.test(shape) && look.cornice !== false) {
+      band(plain, [outer], wallTop - 0.45, 0.45, 0.18, trim); // cornice under the eaves
     }
 
     if (min > 0.5 && !b.roofOnly) plain.cap(rings, min, tint.clone().multiplyScalar(0.6), false);
@@ -246,7 +334,8 @@ function addBuilding(b, facade, plain, roofs) {
     // Roof-only parts with a flat roof would just duplicate the outline's roof.
     if (!parapet && !b.roofOnly) roofs.flat.cap(rings, wallTop, roofC);
   } else if (/dome|onion|round/.test(shape)) {
-    addDome(plain, outer, cx, cz, wallTop, roofH, roofC, shape === 'onion');
+    addDome(plain, outer, cx, cz, wallTop, roofH, roofC, shape === 'onion', look.dome);
+    ridgeY = wallTop + roofH;
   } else if (shape === 'pyramidal') {
     const eave = (!b.roofOnly && offsetRing(outer, 0.3)) || outer;
     const apex = [cx, wallTop + roofH, cz];
@@ -258,20 +347,115 @@ function addBuilding(b, facade, plain, roofs) {
       roofs.pitched.tri([eave[i][0], wallTop, eave[i][1]], [eave[j][0], wallTop, eave[j][1]], apex, roofC, [n[0], 0.8, n[1]], ua, ub, uc[0]);
     }
     if (eave !== outer) addSoffit(plain, outer, eave, wallTop, trim);
+    ridgeY = wallTop + roofH;
   } else if (inset) {
-    const eave = offsetRing(outer, 0.35) || outer;
+    const eave = offsetRing(roofRing, 0.35) || roofRing;
     const ridge = inset.ring.map(([x, z]) => [x, z]);
-    const ridgeY = wallTop + roofH;
-    const normals = edgeNormals(outer);
+    ridgeY = wallTop + roofH;
+    const normals = edgeNormals(roofRing);
     for (let i = 0; i < eave.length; i++) {
       const j = (i + 1) % eave.length;
       const n = normals[i];
       const [ua, ub, [uc, ud]] = slopeUVs(eave[i], eave[j], [ridge[j], ridge[i]], n, roofH + 0.05);
       roofs.pitched.quad([eave[i][0], wallTop - 0.05, eave[i][1]], [eave[j][0], wallTop - 0.05, eave[j][1]], [ridge[j][0], ridgeY, ridge[j][1]], [ridge[i][0], ridgeY, ridge[i][1]], roofC, [n[0], 1, n[1]], [ua, ub, uc, ud]);
     }
-    roofs.flat.cap([ridge], ridgeY, roofC.clone().multiplyScalar(0.92));
-    if (eave !== outer) addSoffit(plain, outer, eave, wallTop - 0.05, trim);
+    const courts = holes.length && holes.every((h) => h.every(([x, z]) => pointInRing(x, z, ridge))) ? holes : [];
+    roofs.flat.cap([ridge, ...courts], ridgeY, roofC.clone().multiplyScalar(shape === 'mansard' ? 0.85 : 0.92));
+    courts.forEach((h) => {
+      // Light-well walls up to the flat top of the roof.
+      const nh = edgeNormals(h, true);
+      for (let i = 0; i < h.length; i++) B.facade(style).wall(h[i], h[(i + 1) % h.length], wallTop - 0.1, ridgeY, tint, nh[i], PLAIN_U[0], PLAIN_U[1], v(wallTop), v(ridgeY));
+    });
+    if (roofRing !== outer && !courts.length) roofs.flat.cap(rings, wallTop - 0.12, roofC.clone().multiplyScalar(0.7)); // under the simplified roof
+    if (eave !== roofRing) addSoffit(plain, roofRing, eave, wallTop - 0.05, trim);
+    if (look.dormers) dormers(plain, eave, normals, wallTop - 0.05, roofH + 0.05, inset.d + 0.35, look.dormers, roofC);
   }
+
+  const ctx = {
+    plain,
+    roofs,
+    circles: B.circles,
+    masonry: B.masonry,
+    style,
+    trim,
+    roofC,
+    chimneyStyle: BRICK_STYLES.has(style) ? style : 'brick',
+    tintOf: (st) => (st === style ? tint : neutral),
+    alignYaw: (x, z) => alignYaw(outer, x, z),
+    facadeWall: (st, p, q, y0, y1, n) => facadeWall(st, p, q, y0, y1, n, st === style ? tint : neutral),
+  };
+  const info = { outer, wallTop, min, cx, cz, ridgeY, roofH, roofRun: inset ? inset.d + 0.35 : 0 };
+  if (look.chimneys?.count && inset) {
+    // Evenly along the longest wall, set back onto the upper part of the roof.
+    const normals = edgeNormals(outer);
+    let best = 0;
+    for (let i = 1; i < outer.length; i++) if (edgeLen(outer, i) > edgeLen(outer, best)) best = i;
+    const p = outer[best], q = outer[(best + 1) % outer.length], n = normals[best];
+    const len = edgeLen(outer, best);
+    const back = Math.max(0.6, inset.d * 0.8);
+    for (let k = 0; k < look.chimneys.count; k++) {
+      const f = (k + 0.5) / look.chimneys.count;
+      addChimney(ctx, p[0] + (q[0] - p[0]) * f - n[0] * back, p[1] + (q[1] - p[1]) * f - n[1] * back, look.chimneys, info);
+    }
+  }
+  for (const f of look.features || []) {
+    const fn = FEATURES[f.type];
+    if (!fn) continue;
+    try {
+      fn(ctx, f, info);
+    } catch (err) {
+      console.warn('feature failed', b.id, f.type, err);
+    }
+  }
+}
+
+/** Douglas-Peucker on a closed ring, anchored at the first point and the point farthest from it. */
+export function simplifyClosed(ring, tol) {
+  if (ring.length < 5) return ring;
+  let far = 0, fd = 0;
+  for (let i = 1; i < ring.length; i++) {
+    const d = Math.hypot(ring[i][0] - ring[0][0], ring[i][1] - ring[0][1]);
+    if (d > fd) [fd, far] = [d, i];
+  }
+  const line = (pts) => {
+    if (pts.length < 3) return pts;
+    const [ax, az] = pts[0], [bx, bz] = pts[pts.length - 1];
+    const dx = bx - ax, dz = bz - az, L = Math.hypot(dx, dz) || 1;
+    let idx = 0, dmax = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = Math.abs((pts[i][0] - ax) * dz - (pts[i][1] - az) * dx) / L;
+      if (d > dmax) [dmax, idx] = [d, i];
+    }
+    if (dmax <= tol) return [pts[0], pts[pts.length - 1]];
+    return [...line(pts.slice(0, idx + 1)).slice(0, -1), ...line(pts.slice(idx))];
+  };
+  const a = line(ring.slice(0, far + 1));
+  const b = line([...ring.slice(far), ring[0]]);
+  const out = [...a.slice(0, -1), ...b.slice(0, -1)];
+  return out.length >= 3 ? out : ring;
+}
+
+const edgeLen = (ring, i) => {
+  const p = ring[i], q = ring[(i + 1) % ring.length];
+  return Math.hypot(q[0] - p[0], q[1] - p[1]);
+};
+
+/** Yaw (GeoBuilder.box convention) of the footprint edge nearest a point, so features line up with walls. */
+function alignYaw(ring, x, z) {
+  let best = Infinity, yaw = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length];
+    const dx = q[0] - p[0], dz = q[1] - p[1];
+    const L2 = dx * dx + dz * dz;
+    if (L2 < 1) continue;
+    const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (z - p[1]) * dz) / L2));
+    const d = Math.hypot(p[0] + t * dx - x, p[1] + t * dz - z);
+    if (d < best) {
+      best = d;
+      yaw = Math.atan2(-dz, dx);
+    }
+  }
+  return yaw;
 }
 
 /**
@@ -294,16 +478,20 @@ function addSoffit(plain, ring, eave, y, color) {
   }
 }
 
-function addDome(plain, ring, cx, cz, y0, h, color, onion) {
-  const K = 9;
-  const rings = [];
+function addDome(plain, ring, cx, cz, y0, h, color, onion, opts = {}) {
+  const K = 10;
+  const dists = ring.map(([x, z]) => Math.hypot(x - cx, z - cz));
+  const R = dists.reduce((a, b) => a + b, 0) / dists.length;
+  const round = Math.max(...dists) - Math.min(...dists) < R * 0.2;
+  const base = round ? Array.from({ length: 40 }, (_, i) => [cx + R * Math.cos((i / 40) * Math.PI * 2), cz + R * Math.sin((i / 40) * Math.PI * 2)]) : ring;
+  const prof = [];
   for (let k = 0; k <= K; k++) {
     const t = (k / K) * (Math.PI / 2);
     let s = Math.cos(t);
     if (onion) s *= 1 + 0.35 * Math.sin(t * 2);
-    const y = y0 + h * Math.sin(t);
-    rings.push(ring.map(([x, z]) => [cx + (x - cx) * s, y, cz + (z - cz) * s]));
+    prof.push([s, y0 + h * Math.sin(t)]);
   }
+  const rings = prof.map(([s, y]) => base.map(([x, z]) => [cx + (x - cx) * s, y, cz + (z - cz) * s]));
   for (let k = 0; k < K; k++) {
     const a = rings[k], b = rings[k + 1];
     for (let i = 0; i < a.length; i++) {
@@ -312,6 +500,33 @@ function addDome(plain, ring, cx, cz, y0, h, color, onion) {
       const hint = [mx, Math.max(0.2, k / K) * Math.hypot(mx, mz), mz];
       plain.quad(a[i], a[j], b[j], b[i], color.clone().multiplyScalar(0.9 + (0.1 * k) / K), hint);
     }
+  }
+  if (round && opts.ribs) {
+    // Raised ribs from the drum to the lantern.
+    const ribC = color.clone().multiplyScalar(0.78);
+    for (let i = 0; i < opts.ribs; i++) {
+      const a = (i / opts.ribs) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+      const P = (rad, y, sg) => [cx + ca * rad - sa * 0.2 * sg, y, cz + sa * rad + ca * 0.2 * sg];
+      for (let k = 0; k < K - 1; k++) {
+        const [s0, ya] = prof[k], [s1, yb] = prof[k + 1];
+        plain.quad(P(R * s0 + 0.09, ya, -1), P(R * s0 + 0.09, ya, 1), P(R * s1 + 0.09, yb, 1), P(R * s1 + 0.09, yb, -1), ribC, [ca, 0.3 + k / K, sa]);
+      }
+    }
+  }
+  if (opts.ring) {
+    // Drum cornice where the dome meets the walls.
+    const rc = col(opts.ring);
+    plain.cylinder(cx, y0 - 0.8, cz, R + 0.35, R + 0.35, 0.8, round ? 40 : 24, rc);
+    plain.cylinder(cx, y0, cz, R + 0.55, R + 0.1, 0.3, round ? 40 : 24, rc.clone().multiplyScalar(0.9));
+  }
+  if (opts.lantern) {
+    const lr = Math.max(0.5, R * 0.1);
+    const yl = y0 + h * Math.sqrt(Math.max(0, 1 - (lr / R) ** 2)) - 0.1;
+    const lc = col(opts.lanternColor || '#e6e0d2');
+    plain.cylinder(cx, yl, cz, lr, lr, lr * 1.3, 12, lc);
+    plain.cylinder(cx, yl + lr * 1.3, cz, lr * 1.18, lr * 0.2, lr * 0.85, 12, color);
+    plain.cylinder(cx, yl + lr * 2.1, cz, lr * 0.32, lr * 0.12, lr * 1.1, 8, col('#b39552'));
+    return;
   }
   // A small lantern finial on top.
   plain.cylinder(cx, y0 + h - 0.05, cz, 0.35, 0.05, 1.4, 8, color.clone().multiplyScalar(0.8));

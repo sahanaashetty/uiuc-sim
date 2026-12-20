@@ -1,0 +1,618 @@
+// Architectural features for landmark buildings. A place file can give a
+// building a "look" (researched from photos) with a list of features, and
+// buildings.js calls these to add them: porticos with columns, pediments and
+// balustrades; belfry towers with pinnacles; round turrets; cupolas; cross
+// gables; arched entrances; chimneys. Wall details any building can use (belt
+// courses, quoins, dormers) are here too.
+//
+// Features attach to a wall by compass side ("N", "SE"...) and an offset along
+// it, or by a point `at` in local metres; towers, turrets and cupolas sit at `at`.
+
+import * as THREE from 'three';
+import { edgeNormals, offsetRing, signedArea } from './geo.js';
+import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS } from './textures.js';
+
+// Named roof materials a place file can use for roofColor (also used by buildings.js).
+export const ROOF_MATERIALS = {
+  slate: '#5b5f66', 'grey-slate': '#6e7278', 'green-slate': '#7b8c84', 'red-tile': '#b0583c', copper: '#6c9f94',
+  tar: '#5d5f61', gravel: '#9a968f', membrane: '#c4c3bd',
+};
+const C = (c) => (c instanceof THREE.Color ? c.clone() : new THREE.Color(ROOF_MATERIALS[c] || c));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const DEG = Math.PI / 180;
+const S2 = Math.SQRT1_2;
+const COMPASS = { N: [0, -1], NE: [S2, -S2], E: [1, 0], SE: [S2, S2], S: [0, 1], SW: [-S2, S2], W: [-1, 0], NW: [-S2, -S2] };
+const DARK = new THREE.Color('#1d1a18');
+const GLASS = new THREE.Color('#2f3c45');
+
+/**
+ * The footprint edge a feature sits on: facing `side` (within ~45°), the longest
+ * one, or the one nearest `at`. Returns { p, q, n, t, len, u } where u is the
+ * distance along the edge closest to `at` (or its midpoint).
+ */
+export function facingEdge(ring, side, at) {
+  const normals = edgeNormals(ring);
+  const want = side ? COMPASS[side] : null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i];
+    const q = ring[(i + 1) % ring.length];
+    const n = normals[i];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (len < 1) continue;
+    const dot = want ? n[0] * want[0] + n[1] * want[1] : 1;
+    if (want && dot < 0.7) continue;
+    const t = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    let u = len / 2;
+    let score;
+    if (at) {
+      u = clamp((at[0] - p[0]) * t[0] + (at[1] - p[1]) * t[1], 0, len);
+      score = -Math.hypot(p[0] + t[0] * u - at[0], p[1] + t[1] * u - at[1]);
+    } else score = len * (0.5 + 0.5 * dot);
+    if (score > bestScore) {
+      bestScore = score;
+      best = { p, q, n, t, len, u };
+    }
+  }
+  return best;
+}
+
+/** Local frame at a point on a wall: u along it, w out from it, y up. */
+export function frame(x, z, t, n) {
+  return {
+    t,
+    n,
+    N: [n[0], 0, n[1]],
+    yaw: Math.atan2(-t[1], t[0]), // GeoBuilder.box's local x runs along t
+    at: (u, w) => [x + t[0] * u + n[0] * w, z + t[1] * u + n[1] * w],
+    P: (u, y, w) => [x + t[0] * u + n[0] * w, y, z + t[1] * u + n[1] * w],
+  };
+}
+
+function placeOnWall(ring, spec) {
+  const e = facingEdge(ring, spec.side, spec.at);
+  if (!e) return null;
+  const u = spec.at ? e.u : e.len / 2 + (spec.offset || 0);
+  const F = frame(e.p[0] + e.t[0] * u, e.p[1] + e.t[1] * u, e.t, e.n);
+  F.len = e.len;
+  return F;
+}
+
+function boxF(gb, F, u, y, w, su, h, sw, color, bottom = false) {
+  const [x, z] = F.at(u, w);
+  gb.box(x, y, z, su, h, sw, F.yaw, color, bottom);
+}
+
+/** Rectangle corners: w along the local x axis (GeoBuilder.box convention), d along local z. */
+function rect(cx, cz, w, d, yaw) {
+  const c = Math.cos(yaw), sn = Math.sin(yaw), hw = w / 2, hd = d / 2;
+  const P = (lx, lz) => [cx + lx * c + lz * sn, cz - lx * sn + lz * c];
+  return [P(-hw, -hd), P(hw, -hd), P(hw, hd), P(-hw, hd)];
+}
+const square = (cx, cz, s, yaw) => rect(cx, cz, s, s, yaw);
+
+// ---------- masonry (window-free textured walls) ----------
+
+function texScale(style) {
+  const sp = FACADES[style] || FACADES.brick;
+  return [1 / (sp.bay * BAYS), 1 / (sp.floor * FLOORS)];
+}
+
+/** A wall quad on the window-free version of a facade material, textured in metres. */
+export function masonryWall(ctx, style, p, q, y0, y1, n, u0 = 0) {
+  const [su, sv] = texScale(style);
+  const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+  ctx.masonry(style).wall(p, q, y0, y1, ctx.tintOf(style), n, u0 * su, (u0 + len) * su, y0 * sv, y1 * sv);
+}
+
+/** Closed prism around a ring on a masonry material, optionally capped. */
+function masonryPrism(ctx, style, ring, y0, y1, cap) {
+  const normals = edgeNormals(ring);
+  let u = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i];
+    const q = ring[(i + 1) % ring.length];
+    masonryWall(ctx, style, p, q, y0, y1, normals[i], u);
+    u += Math.hypot(q[0] - p[0], q[1] - p[1]);
+  }
+  if (cap) ctx.plain.cap([ring], y1, C(cap));
+}
+
+function masonryTri(ctx, style, F, pts, n) {
+  const [su, sv] = texScale(style);
+  const P = pts.map(([u, y, w]) => F.P(u, y, w));
+  const uv = pts.map(([u, y]) => [u * su, y * sv]);
+  ctx.masonry(style).tri(P[0], P[1], P[2], ctx.tintOf(style), n, uv[0], uv[1], uv[2]);
+}
+
+// ---------- small parts ----------
+
+/** A column: plinth, base moulding, tapered shaft and a capital (doric, ionic, corinthian or square pier). */
+function column(gb, x, y, z, r, h, order, yaw, c) {
+  if (order === 'square' || order === 'pier') {
+    gb.box(x, y, z, r * 2.6, r * 0.6, r * 2.6, yaw, c);
+    gb.box(x, y + r * 0.6, z, r * 2, h - r * 1.2, r * 2, yaw, c);
+    gb.box(x, y + h - r * 0.6, z, r * 2.5, r * 0.6, r * 2.5, yaw, c);
+    return;
+  }
+  const pl = 0.5 * r, to = 0.35 * r, ca = 1.25 * r;
+  gb.box(x, y, z, r * 2.6, pl, r * 2.6, yaw, c);
+  gb.cylinder(x, y + pl, z, r * 1.25, r * 1.02, to, 12, c, false);
+  gb.cylinder(x, y + pl + to, z, r, r * 0.86, h - pl - to - ca, 14, c, false);
+  const yc = y + h - ca;
+  gb.cylinder(x, yc, z, r * 0.88, r * 1.12, ca * 0.4, 12, c, false);
+  if (order === 'ionic') gb.box(x, yc + ca * 0.22, z, r * 3.1, ca * 0.5, r * 1.7, yaw, c); // volutes
+  if (order === 'corinthian') gb.cylinder(x, yc, z, r * 0.95, r * 1.35, ca * 0.72, 10, c, false);
+  gb.box(x, yc + ca * 0.72, z, r * 2.7, ca * 0.28, r * 2.7, yaw, c);
+}
+
+/** Dark arched opening (round head) with a stone surround, sill and optional louvres. */
+function archOpening(gb, F, uc, ow, y0, y1, frameC, { louvres = false, glass = false } = {}) {
+  const rr = ow / 2;
+  const spring = Math.max(y0 + 0.1, y1 - rr);
+  const fill = glass ? GLASS : DARK;
+  const w = 0.04;
+  gb.quad(F.P(uc - rr, y0, w), F.P(uc + rr, y0, w), F.P(uc + rr, spring, w), F.P(uc - rr, spring, w), fill, F.N);
+  const seg = 8;
+  const ro = rr + clamp(rr * 0.3, 0.12, 0.45);
+  const arc = (rad, a) => [uc + rad * Math.cos(a), spring + rad * Math.sin(a)];
+  for (let i = 0; i < seg; i++) {
+    const a0 = (Math.PI * i) / seg, a1 = (Math.PI * (i + 1)) / seg;
+    const [ia, ib] = [arc(rr, a0), arc(rr, a1)];
+    const [oa, ob] = [arc(ro, a0), arc(ro, a1)];
+    gb.tri(F.P(uc, spring, w), F.P(ia[0], ia[1], w), F.P(ib[0], ib[1], w), fill, F.N);
+    gb.quad(F.P(ia[0], ia[1], 0.07), F.P(oa[0], oa[1], 0.07), F.P(ob[0], ob[1], 0.07), F.P(ib[0], ib[1], 0.07), frameC, F.N);
+  }
+  gb.quad(F.P(uc - ro, y0, 0.07), F.P(uc - rr, y0, 0.07), F.P(uc - rr, spring, 0.07), F.P(uc - ro, spring, 0.07), frameC, F.N);
+  gb.quad(F.P(uc + rr, y0, 0.07), F.P(uc + ro, y0, 0.07), F.P(uc + ro, spring, 0.07), F.P(uc + rr, spring, 0.07), frameC, F.N);
+  boxF(gb, F, uc, y0 - 0.16, 0.08, ow + 0.3, 0.16, 0.28, frameC);
+  if (louvres) {
+    const slat = C('#4a4038');
+    for (let y = y0 + 0.45; y < spring - 0.15; y += 0.5) boxF(gb, F, uc, y, 0.06, ow - 0.06, 0.07, 0.05, slat);
+  }
+  if (glass) {
+    const bar = C('#e9e4d8');
+    gb.quad(F.P(uc - 0.04, y0, 0.06), F.P(uc + 0.04, y0, 0.06), F.P(uc + 0.04, spring + rr * 0.9, 0.06), F.P(uc - 0.04, spring + rr * 0.9, 0.06), bar, F.N);
+    gb.quad(F.P(uc - rr, spring - 0.04, 0.06), F.P(uc + rr, spring - 0.04, 0.06), F.P(uc + rr, spring + 0.04, 0.06), F.P(uc - rr, spring + 0.04, 0.06), bar, F.N);
+  }
+}
+
+function archRow(gb, F, totalW, k, y0, y1, frameC, opts) {
+  const gap = clamp(totalW * 0.06, 0.2, 0.6);
+  const ow = (totalW - (k - 1) * gap) / k;
+  for (let j = 0; j < k; j++) archOpening(gb, F, -totalW / 2 + ow / 2 + j * (ow + gap), ow, y0, y1, frameC, opts);
+}
+
+/** Flat disc (e.g. a clock face or oculus) on a wall plane. */
+function disc(gb, F, u, y, w, r, color, seg = 14) {
+  for (let i = 0; i < seg; i++) {
+    const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+    gb.tri(F.P(u, y, w), F.P(u + r * Math.cos(a0), y + r * Math.sin(a0), w), F.P(u + r * Math.cos(a1), y + r * Math.sin(a1), w), color, F.N);
+  }
+}
+
+/** Pyramid or cone roof from an eave ring up to an apex, on the shingle roof material. */
+function spire(gb, ring, y, h, cx, cz, color) {
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i], b = ring[(i + 1) % n];
+    const mx = (a[0] + b[0]) / 2 - cx, mz = (a[1] + b[1]) / 2 - cz;
+    const run = Math.hypot(mx, mz) || 1;
+    const slant = Math.hypot(run, h);
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    gb.tri([a[0], y, a[1]], [b[0], y, b[1]], [cx, y + h, cz], color, [mx / run * h, run, mz / run * h], [0, 0], [len, 0], [len / 2, slant]);
+  }
+}
+
+function circleRing(cx, cz, r, seg) {
+  const out = [];
+  for (let i = 0; i < seg; i++) out.push([cx + r * Math.cos((i / seg) * Math.PI * 2), cz + r * Math.sin((i / seg) * Math.PI * 2)]);
+  return out;
+}
+
+// ---------- features ----------
+
+function portico(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || ctx.trim);
+  const stone = c.clone().multiplyScalar(0.92);
+  const width = Math.min(spec.width ?? F.len * 0.5, F.len + 2);
+  const base = spec.base ?? 1.0;
+  const colH = spec.height ?? clamp(info.wallTop - base - 2, 3, 12);
+  const n = Math.max(1, spec.columns ?? 4);
+  const r = spec.radius ?? clamp(colH / 18, 0.16, 0.75);
+  const depth = spec.depth ?? r * 2 + 2;
+  const front = depth + r * 1.3 + 0.1;
+  const aw = spec.antae ? spec.antaeWidth ?? 1.4 : 0;
+  const outerW = width + (aw ? aw * 2 : 0.4);
+
+  if (base > 0.05) {
+    boxF(ctx.plain, F, 0, 0, (front + 0.5) / 2, outerW + 1.2, base, front + 0.5, stone);
+    const steps = clamp(Math.round(base / 0.17), 1, 9);
+    const sw = spec.stepWidth ?? width;
+    for (let i = 1; i < steps; i++) boxF(ctx.plain, F, 0, 0, front + 0.5 + (i * 0.33) / 2, sw, base * (1 - i / steps), i * 0.33, stone);
+  }
+  const span = Math.max(0, width - 2 * r - 0.5);
+  for (let i = 0; i < n; i++) {
+    const u = n === 1 ? 0 : -span / 2 + (i * span) / (n - 1);
+    const [x, z] = F.at(u, depth);
+    column(ctx.plain, x, base, z, r, colH, spec.order || 'ionic', F.yaw, c);
+    ctx.circles.push([x, z, r * (spec.order === 'square' ? 1.3 : 1) + 0.05]);
+  }
+  if (aw) {
+    for (const sgn of [-1, 1]) {
+      const [x, z] = F.at(sgn * (width / 2 + aw / 2), (front - 0.1) / 2);
+      masonryPrism(ctx, spec.antaeWall || ctx.style, rect(x, z, aw, front - 0.1, F.yaw), base, base + colH);
+      ctx.circles.push([x, z, aw * 0.6]);
+    }
+  }
+  const E = spec.entablature ?? clamp(colH * 0.17, 0.8, 2.6);
+  const yE = base + colH;
+  boxF(ctx.plain, F, 0, yE, front / 2, outerW, E, front, c, true);
+  boxF(ctx.plain, F, 0, yE + E * 0.62, front + 0.02, outerW + 0.02, 0.07, 0.06, stone); // frieze line
+  const cw = outerW + 0.6;
+  boxF(ctx.plain, F, 0, yE + E, (front + 0.3) / 2, cw, 0.34, front + 0.3, c);
+  const top = yE + E + 0.34;
+  if (spec.pediment) pediment(ctx, F, cw, top, front + 0.3, spec.pitch ?? 15, c, spec.roofColor ? C(spec.roofColor) : stone, spec.oculus);
+  else if (spec.balustrade) balustrade(ctx.plain, F, cw - 0.4, top, front + 0.1, c);
+  if (spec.attic) {
+    // A plain attic storey over the entablature (common on Beaux-Arts fronts).
+    boxF(ctx.plain, F, 0, top, (front + 0.1) / 2, outerW, spec.attic, front + 0.1, stone);
+    boxF(ctx.plain, F, 0, top + spec.attic, (front + 0.3) / 2, outerW + 0.4, 0.28, front + 0.3, c);
+  }
+}
+
+function pediment(ctx, F, width, y, depth, pitchDeg, c, roofC, oculus) {
+  const g = ctx.plain;
+  const half = width / 2;
+  const rise = half * Math.tan(pitchDeg * DEG);
+  const o = 0.3;
+  g.tri(F.P(-half, y, depth - 0.12), F.P(half, y, depth - 0.12), F.P(0, y + rise, depth - 0.12), c.clone().multiplyScalar(0.9), F.N);
+  const L = [-half - 0.15, y - 0.04], R = [half + 0.15, y - 0.04], T = [0, y + rise + 0.12];
+  g.quad(F.P(L[0], L[1], 0), F.P(L[0], L[1], depth + o), F.P(T[0], T[1], depth + o), F.P(T[0], T[1], 0), roofC, [-F.t[0] * rise, half, -F.t[1] * rise]);
+  g.quad(F.P(R[0], R[1], depth + o), F.P(R[0], R[1], 0), F.P(T[0], T[1], 0), F.P(T[0], T[1], depth + o), roofC, [F.t[0] * rise, half, F.t[1] * rise]);
+  // Raking cornices: fascia strips along both slopes on the front.
+  for (const S of [L, R]) {
+    g.quad(F.P(S[0], S[1], depth + o), F.P(T[0], T[1], depth + o), F.P(T[0], T[1] - 0.34, depth + o), F.P(S[0], S[1] - 0.34, depth + o), c, F.N);
+  }
+  g.quad(F.P(L[0], y - 0.04, depth + o), F.P(R[0], y - 0.04, depth + o), F.P(R[0], y - 0.3, depth + o), F.P(L[0], y - 0.3, depth + o), c, F.N);
+  if (oculus) disc(g, F, 0, y + rise * 0.38, depth - 0.08, Math.min(rise * 0.26, 1.1), GLASS);
+}
+
+function balustrade(g, F, width, y, w, c) {
+  const n = Math.max(2, Math.floor(width / 0.3));
+  boxF(g, F, 0, y, w - 0.18, width, 0.14, 0.34, c);
+  for (let i = 0; i < n; i++) boxF(g, F, -width / 2 + ((i + 0.5) * width) / n, y + 0.14, w - 0.18, 0.11, 0.56, 0.11, c);
+  boxF(g, F, 0, y + 0.7, w - 0.18, width + 0.1, 0.12, 0.38, c);
+  const posts = Math.max(2, Math.round(width / 3.2) + 1);
+  for (let i = 0; i < posts; i++) boxF(g, F, -width / 2 + (i * width) / (posts - 1), y, w - 0.18, 0.36, 0.9, 0.36, c);
+}
+
+/** Square tower: masonry shaft, string courses, belfry openings, arcade, corner pinnacles, pyramid roof. */
+function tower(ctx, spec, info) {
+  const [cx, cz] = spec.at;
+  const s = spec.size ?? 8;
+  const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(cx, cz);
+  const style = spec.wall || ctx.style;
+  const roofH = spec.roofH ?? s * 1.1;
+  const top = spec.height - roofH;
+  const y0 = spec.min ?? 0;
+  const stone = C(spec.trim || ctx.trim);
+  const ring = square(cx, cz, s, yaw);
+  const normals = edgeNormals(ring);
+  masonryPrism(ctx, style, ring, y0, top);
+  for (const yb of spec.belts || []) band(ctx.plain, [ring], yb, 0.32, 0.12, stone);
+  band(ctx.plain, [ring], top - 0.5, 0.5, 0.3, stone);
+  const [b0, b1] = spec.belfry || [top - (top - y0) * 0.42, top - 2.6];
+  ring.forEach((p, i) => {
+    const q = ring[(i + 1) % 4];
+    const F = frame((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, [(q[0] - p[0]) / s, (q[1] - p[1]) / s], normals[i]);
+    archRow(ctx.plain, F, s - 2.6, spec.openings ?? 3, b0, b1, stone, { louvres: true });
+    if (spec.arcade !== false) archRow(ctx.plain, F, s - 1.8, spec.arcadeCount ?? 6, b1 + 0.55, top - 0.75, stone, {});
+  });
+  const roofC = C(spec.roofColor || ctx.roofC);
+  if (spec.pinnacles !== false) {
+    const pc = stone.clone().multiplyScalar(0.78);
+    for (const [x, z] of ring) {
+      ctx.plain.cylinder(x, top - 2.4, z, 0.7, 0.6, 3.6, 8, pc);
+      ctx.plain.cylinder(x, top + 1.2, z, 0.66, 0, spec.pinnacleH ?? 2.8, 8, C(spec.pinnacleColor || pc));
+    }
+  }
+  const eave = offsetRing(ring, 0.35) || ring;
+  spire(ctx.roofs.pitched, eave, top, roofH, cx, cz, roofC);
+  ctx.plain.cylinder(cx, top + roofH - 0.2, cz, 0.14, 0.05, 1.8, 6, C('#3b3631'));
+}
+
+/** Round turret with a conical roof and a few narrow windows. */
+function turret(ctx, spec, info) {
+  const [cx, cz] = spec.at;
+  const r = spec.radius ?? 2.6;
+  const seg = 16;
+  const style = spec.wall || ctx.style;
+  const roofH = spec.roofH ?? r * 2.4;
+  const top = (spec.height ?? info.wallTop + 4) - roofH;
+  const y0 = spec.min ?? 0;
+  const ring = circleRing(cx, cz, r, seg);
+  masonryPrism(ctx, style, ring, y0, top);
+  const stone = C(spec.trim || ctx.trim);
+  band(ctx.plain, [ring], top - 0.45, 0.45, 0.22, stone);
+  // Narrow arched windows facing away from the main building.
+  const away = Math.atan2(cz - info.cz, cx - info.cx);
+  for (const y of spec.windows || [top - 3.4, top - 7.6]) {
+    if (y < y0 + 1) continue;
+    for (const da of [-0.6, 0, 0.6]) {
+      const a = away + da;
+      const F = frame(cx + r * Math.cos(a), cz + r * Math.sin(a), [-Math.sin(a), Math.cos(a)], [Math.cos(a), Math.sin(a)]);
+      archOpening(ctx.plain, F, 0, 0.75, y, y + 1.9, stone, { glass: true });
+    }
+  }
+  spire(ctx.roofs.pitched, circleRing(cx, cz, r + 0.35, seg), top, roofH, cx, cz, C(spec.roofColor || ctx.roofC));
+  ctx.plain.cylinder(cx, top + roofH - 0.15, cz, 0.12, 0.04, 1.4, 6, C('#3b3631'));
+  ctx.circles.push([cx, cz, r]);
+}
+
+/** Cupola: square base with clock faces, open arched lantern, bell-shaped cap and a weathervane. */
+function cupola(ctx, spec, info) {
+  const [cx, cz] = spec.at;
+  const s = spec.size ?? 3.6;
+  const H = spec.height ?? 9;
+  const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(cx, cz);
+  const y = spec.y ?? info.ridgeY ?? info.wallTop;
+  const white = C(spec.color || '#f2f0ea');
+  const capC = C(spec.roofColor || '#5c6764');
+  const g = ctx.plain;
+  const hb = H * 0.27, hl = H * 0.3, hc = H * 0.2;
+  g.box(cx, y - 2, cz, s, hb + 2, s, yaw, white);
+  const ring = square(cx, cz, s, yaw);
+  const normals = edgeNormals(ring);
+  ring.forEach((p, i) => {
+    const q = ring[(i + 1) % 4];
+    const F = frame((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, [(q[0] - p[0]) / s, (q[1] - p[1]) / s], normals[i]);
+    if (spec.clock !== false) {
+      disc(g, F, 0, y + hb * 0.52, 0.02, s * 0.27, C('#26292c'));
+      disc(g, F, 0, y + hb * 0.52, 0.03, s * 0.22, C('#f4f1e6'));
+      g.quad(F.P(-0.04, y + hb * 0.52, 0.04), F.P(0.04, y + hb * 0.52, 0.04), F.P(0.04, y + hb * 0.52 + s * 0.17, 0.04), F.P(-0.04, y + hb * 0.52 + s * 0.17, 0.04), C('#26292c'), F.N);
+    }
+  });
+  g.box(cx, y + hb, cz, s + 0.4, 0.32, s + 0.4, yaw, white);
+  const ly = y + hb + 0.32;
+  const post = s * 0.16;
+  g.box(cx, ly, cz, s * 0.6, hl, s * 0.6, yaw, C('#2b2e31')); // dark core reads as open arches
+  for (const [x, z] of square(cx, cz, s - post, yaw)) g.box(x, ly, z, post, hl, post, yaw, white);
+  ring.forEach((p, i) => {
+    const q = ring[(i + 1) % 4];
+    const F = frame((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, [(q[0] - p[0]) / s, (q[1] - p[1]) / s], normals[i]);
+    // Arch spandrels and a band above each opening.
+    const half = s / 2 - post, rise = Math.min(half, hl * 0.3);
+    const yTop = ly + hl - 0.35;
+    const seg = 6;
+    for (let k = 0; k < seg; k++) {
+      const a0 = (Math.PI * k) / seg, a1 = (Math.PI * (k + 1)) / seg;
+      const p0 = [half * Math.cos(a0), yTop - rise + rise * Math.sin(a0)], p1 = [half * Math.cos(a1), yTop - rise + rise * Math.sin(a1)];
+      g.quad(F.P(p0[0], p0[1], -post * 0.5), F.P(p0[0], yTop, -post * 0.5), F.P(p1[0], yTop, -post * 0.5), F.P(p1[0], p1[1], -post * 0.5), white, F.N);
+    }
+    g.quad(F.P(-s / 2, yTop, -post * 0.5), F.P(s / 2, yTop, -post * 0.5), F.P(s / 2, ly + hl, -post * 0.5), F.P(-s / 2, ly + hl, -post * 0.5), white, F.N);
+  });
+  g.box(cx, ly + hl, cz, s + 0.3, 0.3, s + 0.3, yaw, white);
+  const cy = ly + hl + 0.3;
+  g.cylinder(cx, cy, cz, s * 0.52, s * 0.42, hc * 0.35, 8, capC, false);
+  g.cylinder(cx, cy + hc * 0.35, cz, s * 0.42, s * 0.1, hc * 0.65, 8, capC);
+  const vy = cy + hc;
+  g.cylinder(cx, vy, cz, 0.22, 0.22, 0.3, 8, C('#b8954a'));
+  const vh = Math.max(1, H - (vy - y) + 2.6);
+  g.cylinder(cx, vy + 0.3, cz, 0.06, 0.04, vh, 6, C('#3a3a36'));
+  const ay = vy + 0.3 + vh * 0.7;
+  const ax = Math.cos(yaw + 0.6), az = -Math.sin(yaw + 0.6); // the arrow points off-axis, like a real vane
+  g.box(cx + ax * 0.35, ay, cz + az * 0.35, 2.0, 0.07, 0.07, yaw + 0.6, C('#3a3a36'));
+  g.box(cx - ax * 0.55, ay - 0.2, cz - az * 0.55, 0.5, 0.45, 0.04, yaw + 0.6, C('#3a3a36'));
+  g.cylinder(cx, vy + 0.3 + vh * 0.45, cz, 0.2, 0.2, 0.3, 8, C('#b8954a'));
+}
+
+/** Cross gable: a triangular wall over the eave line with its own roof running back into the main roof. */
+function gable(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const style = spec.wall || ctx.style;
+  const width = Math.min(spec.width ?? 10, F.len);
+  const half = width / 2;
+  const rise = half * Math.tan((spec.pitch ?? 45) * DEG);
+  const y = spec.y ?? info.wallTop;
+  const roofC = C(spec.roofColor || ctx.roofC);
+  const trim = C(spec.trim || ctx.trim);
+  const proud = spec.proud ?? 0.06;
+  const pitchMain = info.roofRun ? info.roofH / info.roofRun : 0;
+  const depth = spec.depth ?? (pitchMain > 0.05 ? Math.min((rise + 0.3) / pitchMain, info.roofRun + 0.5) : 4);
+  if (proud > 0.2) {
+    // A projecting bay: its side walls and front up to the eave line.
+    const yb = info.min;
+    for (const sgn of [-1, 1]) masonryWall(ctx, style, F.at(sgn * half, 0), F.at(sgn * half, proud), yb, y, [F.t[0] * sgn, F.t[1] * sgn]);
+    ctx.facadeWall(style, F.at(-half, proud), F.at(half, proud), yb, y, [F.n[0], F.n[1]]);
+  }
+  masonryTri(ctx, style, F, [[-half, y, proud], [half, y, proud], [0, y + rise, proud]], F.N);
+  masonryTri(ctx, style, F, [[-half, y, -depth], [0, y + rise, -depth], [half, y, -depth]], [-F.N[0], 0, -F.N[2]]);
+  const sl = Math.hypot(half, rise);
+  const o = 0.45;
+  const L = [-half - (o * half) / sl, y - (o * rise) / sl];
+  const R = [half + (o * half) / sl, y - (o * rise) / sl];
+  const T = [0, y + rise + 0.1];
+  const front = proud + 0.4;
+  const uv = [[0, 0], [depth + front, 0], [depth + front, sl + o], [0, sl + o]];
+  ctx.roofs.pitched.quad(F.P(L[0], L[1], -depth), F.P(L[0], L[1], front), F.P(T[0], T[1], front), F.P(T[0], T[1], -depth), roofC, [-F.t[0] * rise, half, -F.t[1] * rise], uv);
+  ctx.roofs.pitched.quad(F.P(R[0], R[1], front), F.P(R[0], R[1], -depth), F.P(T[0], T[1], -depth), F.P(T[0], T[1], front), roofC, [F.t[0] * rise, half, F.t[1] * rise], uv);
+  for (const S of [L, R]) ctx.plain.quad(F.P(S[0], S[1], front), F.P(T[0], T[1], front), F.P(T[0], T[1] - 0.32, front), F.P(S[0], S[1] - 0.32, front), trim, F.N);
+  if (spec.window === 'oculus') disc(ctx.plain, F, 0, y + rise * 0.4, proud + 0.03, Math.min(rise * 0.25, 1.2), GLASS);
+  else if (spec.window === 'triple') archRow(ctx.plain, F, Math.min(width * 0.5, 7), 3, y + 0.5, y + Math.min(rise * 0.62, 5.5), trim, { glass: true });
+  else if (spec.window === 'single') archOpening(ctx.plain, F, 0, Math.min(width * 0.18, 1.6), y + 0.4, y + Math.min(rise * 0.6, 3.6), trim, { glass: true });
+  if (spec.finial) {
+    const [fx, fz] = F.at(0, proud);
+    ctx.plain.cylinder(fx, y + rise, fz, 0.25, 0.1, 1.2, 6, trim);
+  }
+}
+
+/** Big round-arched entrance projecting from a wall, with an optional gabled hood. */
+function archEntrance(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const W = spec.width ?? 3.2, H = spec.height ?? 5.2, D = spec.depth ?? 1.2, T = spec.thickness ?? 1.0;
+  const stone = C(spec.color || ctx.trim);
+  const g = ctx.plain;
+  const rr = W / 2, spring = H - rr, ro = rr + T;
+  const yTop = spec.top ?? H + T * 0.8;
+  for (const sg of [-1, 1]) {
+    boxF(g, F, sg * (rr + T / 2), 0, D / 2, T, spring, D, stone);
+    const [x, z] = F.at(sg * (rr + T / 2), D / 2);
+    ctx.circles.push([x, z, Math.max(T, D) * 0.55]);
+  }
+  // Spandrel block: front face between the arch and a rectangle, top and sides.
+  const ac = Math.atan2(yTop - spring, ro);
+  const angles = [Math.PI];
+  for (let i = 1; i < 12; i++) angles.push(Math.PI * (1 - i / 12));
+  angles.push(0, Math.PI - ac, ac);
+  angles.sort((a, b) => b - a);
+  const bound = (a) => {
+    const c = Math.cos(a), s = Math.sin(a);
+    const t = Math.min(Math.abs(c) > 1e-6 ? ro / Math.abs(c) : Infinity, s > 1e-6 ? (yTop - spring) / s : Infinity);
+    return [t * c, spring + t * s];
+  };
+  for (let i = 0; i < angles.length - 1; i++) {
+    const a0 = angles[i], a1 = angles[i + 1];
+    const i0 = [rr * Math.cos(a0), spring + rr * Math.sin(a0)], i1 = [rr * Math.cos(a1), spring + rr * Math.sin(a1)];
+    const o0 = bound(a0), o1 = bound(a1);
+    g.quad(F.P(i0[0], i0[1], D), F.P(o0[0], o0[1], D), F.P(o1[0], o1[1], D), F.P(i1[0], i1[1], D), stone, F.N);
+    // Soffit of the arch (facing the opening's centre).
+    const m = (a0 + a1) / 2;
+    g.quad(F.P(i0[0], i0[1], 0), F.P(i0[0], i0[1], D), F.P(i1[0], i1[1], D), F.P(i1[0], i1[1], 0), stone.clone().multiplyScalar(0.8), [-Math.cos(m) * F.t[0], -Math.sin(m), -Math.cos(m) * F.t[1]]);
+  }
+  boxF(g, F, 0, yTop - 0.02, D / 2 + 0.05, 2 * ro + 0.3, 0.3, D + 0.1, stone);
+  for (const sg of [-1, 1]) g.quad(F.P(sg * ro, spring, 0), F.P(sg * ro, spring, D), F.P(sg * ro, yTop, D), F.P(sg * ro, yTop, 0), stone, [sg * F.t[0], 0, sg * F.t[1]]);
+  // Doors and fanlight in the opening.
+  const fill = C('#3a2c22');
+  g.quad(F.P(-rr, 0, 0.05), F.P(rr, 0, 0.05), F.P(rr, spring, 0.05), F.P(-rr, spring, 0.05), fill, F.N);
+  for (let i = 0; i < 10; i++) {
+    const a0 = (Math.PI * i) / 10, a1 = (Math.PI * (i + 1)) / 10;
+    g.tri(F.P(0, spring, 0.05), F.P(rr * Math.cos(a0), spring + rr * Math.sin(a0), 0.05), F.P(rr * Math.cos(a1), spring + rr * Math.sin(a1), 0.05), GLASS, F.N);
+  }
+  g.quad(F.P(-rr, spring - 0.12, 0.07), F.P(rr, spring - 0.12, 0.07), F.P(rr, spring, 0.07), F.P(-rr, spring, 0.07), stone, F.N);
+  g.quad(F.P(-0.05, 0, 0.07), F.P(0.05, 0, 0.07), F.P(0.05, spring, 0.07), F.P(-0.05, spring, 0.07), stone, F.N);
+  if (spec.hood) pediment(ctx, F, 2 * ro + 0.4, yTop + 0.28, D, spec.hoodPitch ?? 40, stone, C(spec.roofColor || ctx.roofC));
+  if (spec.steps !== false) {
+    for (let i = 0; i < 3; i++) boxF(g, F, 0, 0, D + 0.25 + i * 0.17, W + 0.8 - i * 0.1, 0.17 * (3 - i), 0.5 + i * 0.34, stone.clone().multiplyScalar(0.9));
+  }
+}
+
+/** Chimneys at given points, from the wall top to `h` above the ridge. */
+function chimneys(ctx, spec, info) {
+  const pts = spec.at || [];
+  for (const [x, z] of pts) addChimney(ctx, x, z, spec, info);
+}
+
+export function addChimney(ctx, x, z, spec, info) {
+  const w = spec.w ?? 1.3, d = spec.d ?? 2.2;
+  const yaw = ctx.alignYaw(x, z);
+  const y1 = (info.ridgeY ?? info.wallTop) + (spec.h ?? 2.5);
+  const ring = rect(x, z, w, d, yaw);
+  masonryPrism(ctx, spec.wall || ctx.chimneyStyle || ctx.style, ring, info.wallTop - 0.5, y1);
+  const cap = C(spec.cap || ctx.trim);
+  ctx.plain.box(x, y1, z, w + 0.25, 0.28, d + 0.25, yaw, cap);
+  const pots = Math.max(1, Math.round(d / 0.9));
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  for (let i = 0; i < pots; i++) {
+    const lz = -d / 2 + ((i + 0.5) * d) / pots;
+    ctx.plain.cylinder(x + lz * s, y1 + 0.28, z + lz * c, 0.17, 0.15, 0.55, 6, C('#6c4a3a'));
+  }
+}
+
+export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys };
+
+// ---------- wall details used by buildings.js ----------
+
+/** Horizontal band (belt course or cornice) proud of the walls by `out`, `h` tall, at `y`. */
+export function band(gb, rings, y, h, out, color) {
+  rings.forEach((ring, ri) => {
+    const isHole = ri > 0;
+    const o = offsetRing(ring, out, isHole);
+    if (!o) return;
+    const normals = edgeNormals(ring, isHole);
+    for (let i = 0; i < ring.length; i++) {
+      const j = (i + 1) % ring.length;
+      gb.wall(o[i], o[j], y, y + h, color, normals[i]);
+      gb.quad([ring[i][0], y + h, ring[i][1]], [ring[j][0], y + h, ring[j][1]], [o[j][0], y + h, o[j][1]], [o[i][0], y + h, o[i][1]], color, [0, 1, 0]);
+      gb.quad([ring[i][0], y, ring[i][1]], [ring[j][0], y, ring[j][1]], [o[j][0], y, o[j][1]], [o[i][0], y, o[i][1]], color.clone().multiplyScalar(0.75), [0, -1, 0]);
+    }
+  });
+}
+
+/** Alternating long-short stone blocks up each convex corner of a ring. */
+export function quoins(gb, ring, y0, y1, color) {
+  const n = ring.length;
+  const normals = edgeNormals(ring);
+  const sgn = Math.sign(signedArea(ring));
+  const H = 0.36, gap = 0.05, out = 0.04;
+  for (let i = 0; i < n; i++) {
+    const prev = ring[(i - 1 + n) % n], p = ring[i], next = ring[(i + 1) % n];
+    const ax = p[0] - prev[0], az = p[1] - prev[1], bx = next[0] - p[0], bz = next[1] - p[1];
+    const la = Math.hypot(ax, az), lb = Math.hypot(bx, bz);
+    if (la < 2 || lb < 2) continue;
+    const cross = (ax * bz - az * bx) / (la * lb);
+    if (cross * sgn < 0.45) continue; // only clearly convex corners
+    const na = normals[(i - 1 + n) % n], nb = normals[i];
+    const ta = [-ax / la, -az / la]; // from the corner back along the previous edge
+    const tb = [bx / lb, bz / lb];
+    let k = 0;
+    for (let y = y0; y + H <= y1; y += H + gap, k++) {
+      const [lenA, lenB] = k % 2 ? [0.45, 0.9] : [0.9, 0.45];
+      const pa = [p[0] + na[0] * out, p[1] + na[1] * out], pb = [p[0] + nb[0] * out, p[1] + nb[1] * out];
+      gb.wall([pa[0] + ta[0] * lenA, pa[1] + ta[1] * lenA], pa, y, y + H, color, na);
+      gb.wall(pb, [pb[0] + tb[0] * lenB, pb[1] + tb[1] * lenB], y, y + H, color, nb);
+    }
+  }
+}
+
+/**
+ * Dormers along each pitched-roof eave edge: a framed window, gabled (or
+ * arched) top and cheeks, running back until they meet the roof.
+ */
+export function dormers(gb, eave, normals, yEave, roofH, run, spec, roofC) {
+  const w = spec.w ?? 1.3, h = spec.h ?? 1.7;
+  const spacing = spec.spacing ?? 4;
+  const white = C(spec.color || '#f1eee6');
+  const k = roofH / run; // rise per metre inward
+  const back = spec.back ?? Math.min(run * 0.3, 1.4);
+  const yB = yEave + k * back;
+  const yT = yB + h;
+  const peak = spec.style === 'flat' ? 0 : (w / 2 + 0.15) * 0.75;
+  const dT = (yT - yEave) / k, dP = (yT + peak - yEave) / k;
+  if (dT >= run) return; // too tall for this roof
+  for (let i = 0; i < eave.length; i++) {
+    const a = eave[i], b = eave[(i + 1) % eave.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const margin = dP + w / 2 + 0.6; // keep clear of the hips
+    const usable = len - 2 * margin;
+    if (usable < 0) continue;
+    const count = Math.floor(usable / spacing) + 1;
+    const t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const n = normals[i];
+    const F = frame(a[0], a[1], t, n);
+    const start = len / 2 - ((count - 1) * spacing) / 2;
+    for (let j = 0; j < count; j++) {
+      const u = start + j * spacing;
+      const fw = -back; // front face plane (w measured outward from the eave)
+      gb.quad(F.P(u - w / 2, yB, fw), F.P(u + w / 2, yB, fw), F.P(u + w / 2, yT, fw), F.P(u - w / 2, yT, fw), white, F.N);
+      gb.quad(F.P(u - w / 2 + 0.17, yB + 0.16, fw + 0.02), F.P(u + w / 2 - 0.17, yB + 0.16, fw + 0.02), F.P(u + w / 2 - 0.17, yT - 0.14, fw + 0.02), F.P(u - w / 2 + 0.17, yT - 0.14, fw + 0.02), GLASS, F.N);
+      gb.quad(F.P(u - 0.035, yB + 0.16, fw + 0.03), F.P(u + 0.035, yB + 0.16, fw + 0.03), F.P(u + 0.035, yT - 0.14, fw + 0.03), F.P(u - 0.035, yT - 0.14, fw + 0.03), white, F.N);
+      const ym = (yB + yT) / 2;
+      gb.quad(F.P(u - w / 2 + 0.17, ym - 0.035, fw + 0.03), F.P(u + w / 2 - 0.17, ym - 0.035, fw + 0.03), F.P(u + w / 2 - 0.17, ym + 0.035, fw + 0.03), F.P(u - w / 2 + 0.17, ym + 0.035, fw + 0.03), white, F.N);
+      for (const s of [-1, 1]) gb.tri(F.P(u + (s * w) / 2, yB, fw), F.P(u + (s * w) / 2, yT, fw), F.P(u + (s * w) / 2, yT, -dT), white.clone().multiplyScalar(0.85), [s * t[0], 0, s * t[1]]);
+      if (peak > 0) {
+        const ov = 0.15;
+        gb.tri(F.P(u - w / 2 - ov, yT, fw + 0.06), F.P(u + w / 2 + ov, yT, fw + 0.06), F.P(u, yT + peak, fw + 0.06), white, F.N);
+        gb.quad(F.P(u - w / 2 - ov, yT - 0.02, fw + 0.1), F.P(u, yT + peak + 0.05, fw + 0.1), F.P(u, yT + peak + 0.05, -dP), F.P(u - w / 2 - ov, yT - 0.02, -dT), roofC, [-t[0] * peak, w / 2, -t[1] * peak]);
+        gb.quad(F.P(u, yT + peak + 0.05, fw + 0.1), F.P(u + w / 2 + ov, yT - 0.02, fw + 0.1), F.P(u + w / 2 + ov, yT - 0.02, -dT), F.P(u, yT + peak + 0.05, -dP), roofC, [t[0] * peak, w / 2, t[1] * peak]);
+      } else {
+        gb.quad(F.P(u - w / 2 - 0.1, yT, fw + 0.1), F.P(u + w / 2 + 0.1, yT, fw + 0.1), F.P(u + w / 2 + 0.1, yT, -dT), F.P(u - w / 2 - 0.1, yT, -dT), roofC, [0, 1, 0]);
+      }
+    }
+  }
+}

@@ -30,7 +30,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   lap('trees');
   const ground = buildGround(area, { quality, noise, anisotropy, trees, sunDir: SUN_DIR });
   lap('ground');
-  const buildings = buildBuildings(area, { anisotropy });
+  const buildings = buildBuildings(area, { anisotropy, quality });
   const pick = buildPickMesh(area.buildings);
   lap('buildings');
   const props = buildProps(area, { quality });
@@ -44,7 +44,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   return {
     group,
     pick,
-    obstacles: { circles: [...treeLayer.circles, ...props.circles], segments: props.segments },
+    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: props.segments },
     triangles: buildings.triangles + treeLayer.triangles + props.triangles,
     timings,
     setNight(night) {

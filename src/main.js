@@ -327,6 +327,13 @@ sens.addEventListener('input', () => {
   player.sensitivity = 0.0022 * Number(sens.value);
   localStorage.setItem('mouseSpeed', sens.value);
 });
+const move = $('opt-move');
+move.value = localStorage.getItem('moveSpeed') || '1';
+player.speedScale = Number(move.value);
+move.addEventListener('input', () => {
+  player.speedScale = Number(move.value);
+  localStorage.setItem('moveSpeed', move.value);
+});
 
 player.onModeChange = (mode) => {
   $('btn-fly').setAttribute('aria-pressed', String(mode === 'fly'));

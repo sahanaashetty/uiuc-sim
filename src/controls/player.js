@@ -7,9 +7,9 @@ import * as THREE from 'three';
 export const EYE_HEIGHT = 1.7;
 export const RADIUS = 0.35;
 const WALK = 2.6; // m/s, a brisk walk (real walking is ~1.4 but feels slow on screen)
-const SPRINT = 6.5;
-const FLY = 18;
-const FLY_SPRINT = 55;
+const SPRINT = 15; // a fast run, so crossing the Quad takes seconds rather than a minute
+const FLY = 35;
+const FLY_SPRINT = 150;
 const OVERVIEW_HEIGHT = 90;
 const TURN_RATE = 1.9; // rad/s for arrow-key turning
 const MAX_PITCH = Math.PI / 2 - 0.05;
@@ -27,6 +27,7 @@ export class Player {
     this.enabled = false;
     this.reducedMotion = false;
     this.sensitivity = 0.0022;
+    this.speedScale = 1; // the "Move speed" option multiplies every speed
     this.keys = new Set();
     this.joy = { x: 0, y: 0 }; // touch joystick, -1..1
     this.flyAxis = 0; // touch up/down buttons
@@ -226,7 +227,7 @@ export class Player {
     const joyFull = Math.hypot(this.joy.x, this.joy.y) > 0.92;
     const sprint = k.has('ShiftLeft') || k.has('ShiftRight') || joyFull;
     const fly = this.mode === 'fly';
-    const speed = fly ? (sprint ? FLY_SPRINT : FLY) : sprint ? SPRINT : WALK;
+    const speed = (fly ? (sprint ? FLY_SPRINT : FLY) : sprint ? SPRINT : WALK) * this.speedScale;
 
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
@@ -251,7 +252,7 @@ export class Player {
     }
 
     // A slight FOV widening when sprinting conveys speed; off for reduced motion.
-    const moving = Math.hypot(this.vel.x, this.vel.z) > WALK + 0.5;
+    const moving = Math.hypot(this.vel.x, this.vel.z) > WALK * this.speedScale + 0.5;
     const targetFov = !this.reducedMotion && sprint && moving && !fly ? this.baseFov + 6 : this.baseFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);

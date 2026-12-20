@@ -1,11 +1,657 @@
 {
   "id": "uiuc-quad",
   "name": "UIUC Main Quad",
-  "center": { "lat": 40.1077, "lon": -88.2272 },
+  "center": {
+    "lat": 40.1077,
+    "lon": -88.2272
+  },
   "size": 1000,
-  "spawn": { "lat": 40.1086, "lon": -88.2272, "lookAt": { "lat": 40.10603, "lon": -88.22721 } },
+  "spawn": {
+    "lat": 40.1086,
+    "lon": -88.2272,
+    "lookAt": {
+      "lat": 40.10603,
+      "lon": -88.22721
+    }
+  },
+  "sources": "Looks researched from Wikipedia/Wikidata and Wikimedia Commons photos of each building (Dec 2026). Feature positions are local metres from the center (x east, z south).",
+  "defaults": {
+    "university": {
+      "wall": "classical",
+      "note": "most UIUC campus buildings are red brick with limestone trim"
+    },
+    "college": {
+      "wall": "classical"
+    },
+    "dormitory": {
+      "wall": "georgian"
+    }
+  },
   "overrides": {
-    "Altgeld Hall": { "levels": 4, "material": "stone", "note": "levels estimated; the chime tower comes from its OSM building:part" },
-    "Illini Union Art Gallery": { "skip": true, "note": "tagged building=no inside the Union" }
+    "Altgeld Hall": {
+      "note": "Richardsonian Romanesque (Ricker & White, 1897): rock-faced sandstone, red tile roofs, 132 ft chime tower with corner pinnacles, conical slate turret, big north gable over the arched entrance",
+      "height": 23,
+      "wallTop": 15.5,
+      "wall": "romanesque",
+      "tint": "#fffaf2",
+      "floors": 3,
+      "plinth": 1.2,
+      "plinthColor": "#7a6e5e",
+      "belts": [
+        4.8
+      ],
+      "roof": "hipped",
+      "roofH": 7.5,
+      "run": 7,
+      "roofColor": "red-tile",
+      "roofSimplify": 3,
+      "features": [
+        {
+          "type": "tower",
+          "at": [
+            -91.4,
+            -202.6
+          ],
+          "size": 8.6,
+          "height": 40.2,
+          "roofH": 9.5,
+          "roofColor": "red-tile",
+          "belfry": [
+            22.5,
+            27.2
+          ],
+          "openings": 3,
+          "belts": [
+            16.2
+          ]
+        },
+        {
+          "type": "turret",
+          "at": [
+            -110.6,
+            -205.9
+          ],
+          "radius": 3.0,
+          "height": 23.5,
+          "roofH": 6.8,
+          "roofColor": "slate"
+        },
+        {
+          "type": "gable",
+          "side": "N",
+          "at": [
+            -99.5,
+            -208
+          ],
+          "width": 11,
+          "pitch": 55,
+          "window": "triple"
+        },
+        {
+          "type": "arch",
+          "side": "N",
+          "at": [
+            -99.5,
+            -208
+          ],
+          "width": 3.4,
+          "height": 5.4,
+          "depth": 1.3,
+          "thickness": 1.2,
+          "color": "#8b7f6e",
+          "top": 6.8
+        }
+      ]
+    },
+    "Senior Memorial Chime": {
+      "skip": true,
+      "note": "Altgeld's chime tower, drawn as its tower feature"
+    },
+    "way/906343930": {
+      "note": "Illini Union, Quad side (1941 Georgian Revival): orange-red brick, white trim, slate hip roof with white dormers, 30 ft open-arched cupola with an 11 ft weathervane, tall end chimneys",
+      "height": 20.5,
+      "wallTop": 13.5,
+      "wall": "georgian",
+      "tint": "#ffe3d2",
+      "floors": 3,
+      "plinth": 0.9,
+      "plinthColor": "#d8d1c2",
+      "belts": [
+        4.5
+      ],
+      "roof": "hipped",
+      "roofH": 7,
+      "run": 9,
+      "roofColor": "slate",
+      "dormers": {
+        "spacing": 3.4,
+        "w": 1.25,
+        "h": 1.65
+      },
+      "features": [
+        {
+          "type": "cupola",
+          "at": [
+            -1,
+            -153.8
+          ],
+          "size": 4.6,
+          "height": 10
+        },
+        {
+          "type": "chimneys",
+          "at": [
+            [
+              -21,
+              -153.8
+            ],
+            [
+              18,
+              -153.8
+            ]
+          ],
+          "h": 3.4,
+          "w": 1.6,
+          "d": 3.0
+        }
+      ]
+    },
+    "way/906343931": {
+      "note": "Illini Union, Green Street side: main entrance porch with a pediment above",
+      "height": 20.5,
+      "wallTop": 13.5,
+      "wall": "georgian",
+      "tint": "#ffe3d2",
+      "floors": 3,
+      "plinth": 0.9,
+      "plinthColor": "#d8d1c2",
+      "belts": [
+        4.5
+      ],
+      "roof": "hipped",
+      "roofH": 7,
+      "run": 8,
+      "roofColor": "slate",
+      "dormers": {
+        "spacing": 3.4,
+        "w": 1.25,
+        "h": 1.65
+      },
+      "chimneys": {
+        "count": 3,
+        "h": 3,
+        "w": 1.5,
+        "d": 2.8
+      },
+      "features": [
+        {
+          "type": "portico",
+          "side": "N",
+          "at": [
+            -2.3,
+            -240
+          ],
+          "columns": 6,
+          "width": 13,
+          "height": 4.6,
+          "base": 0.5,
+          "depth": 3.2,
+          "order": "doric",
+          "balustrade": true,
+          "color": "#f4f2ec"
+        },
+        {
+          "type": "gable",
+          "side": "N",
+          "at": [
+            -2.3,
+            -240
+          ],
+          "width": 14.6,
+          "pitch": 24,
+          "wall": "concrete",
+          "window": "oculus",
+          "trim": "#f4f2ec",
+          "roofColor": "slate"
+        }
+      ]
+    },
+    "way/1546647872": {
+      "note": "Illini Union, one-storey middle",
+      "wall": "georgian",
+      "tint": "#ffe3d2",
+      "floors": 1
+    },
+    "Foellinger Auditorium": {
+      "note": "Beaux-Arts (Clarence Blackall, 1907): brick and Indiana limestone on a granite base; six Ionic columns in antis facing north down the Quad",
+      "height": 16.5,
+      "wallTop": 16.5,
+      "wall": "classical",
+      "tint": "#f3dfd6",
+      "floors": 2,
+      "plinth": 1.6,
+      "plinthColor": "#d2cbbb",
+      "belts": [
+        11.4
+      ],
+      "features": [
+        {
+          "type": "portico",
+          "side": "N",
+          "columns": 6,
+          "width": 19,
+          "height": 9.6,
+          "base": 1.5,
+          "depth": 1.9,
+          "order": "ionic",
+          "antae": true,
+          "antaeWidth": 2.2,
+          "color": "#e9e4d8",
+          "stepWidth": 24,
+          "entablature": 1.4
+        }
+      ]
+    },
+    "way/905876382": {
+      "note": "Foellinger's copper dome (120 ft circle) with a pineapple finial",
+      "min": 16.5,
+      "height": 28.5,
+      "roof": "dome",
+      "roofH": 9.5,
+      "roofColor": "#7aa9a0",
+      "wall": "stone",
+      "floors": 1,
+      "dome": {
+        "ribs": 24,
+        "ring": "#4f9784",
+        "lantern": true,
+        "lanternColor": "#5d8f84"
+      },
+      "wallTop": 19
+    },
+    "English Building": {
+      "note": "Georgian Revival (McKim, Mead & White, 1905) with the 1913 three-storey Neoclassical colonnade facing the Quad; slate roof with dormers; massive chimneys",
+      "height": 19.5,
+      "wallTop": 14,
+      "wall": "georgian",
+      "tint": "#ffe8dc",
+      "floors": 3,
+      "quoins": true,
+      "belts": [
+        4.6
+      ],
+      "roof": "hipped",
+      "roofH": 5.5,
+      "run": 7,
+      "roofColor": "slate",
+      "dormers": {
+        "spacing": 4.4
+      },
+      "chimneys": {
+        "count": 4,
+        "h": 3,
+        "w": 1.6,
+        "d": 2.6
+      },
+      "features": [
+        {
+          "type": "portico",
+          "side": "E",
+          "columns": 8,
+          "width": 27,
+          "height": 11.8,
+          "base": 0.8,
+          "depth": 3.6,
+          "order": "ionic",
+          "balustrade": true,
+          "color": "#f3f1ea"
+        }
+      ],
+      "roofSimplify": 3
+    },
+    "Lincoln Hall": {
+      "note": "1911 Classical Revival: dark red-brown brick, limestone trim, terra cotta panels, deep copper-green eaves; main entrance facing the Quad",
+      "height": 16,
+      "wallTop": 15.5,
+      "wall": "classical",
+      "tint": "#e0c2b6",
+      "floors": 3,
+      "plinth": 1.3,
+      "plinthColor": "#d3ccbd",
+      "belts": [
+        4.8
+      ],
+      "eave": {
+        "overhang": 1.3,
+        "h": 0.55,
+        "color": "#5f9686"
+      },
+      "features": [
+        {
+          "type": "arch",
+          "side": "E",
+          "at": [
+            -51,
+            120
+          ],
+          "width": 3.4,
+          "height": 5.0,
+          "depth": 2.2,
+          "thickness": 1.3,
+          "color": "#cfc6b6",
+          "top": 6.6
+        }
+      ]
+    },
+    "Henry Administration Building": {
+      "note": "1919: red brick over a pale stone ground floor, facing the Quad",
+      "height": 17.5,
+      "wallTop": 17.5,
+      "wall": "classical",
+      "floors": 4,
+      "base": {
+        "h": 4.8,
+        "wall": "stone",
+        "tint": "#f6f3ec"
+      },
+      "belts": [
+        14
+      ]
+    },
+    "Gregory Hall": {
+      "note": "1940 Georgian Revival: red brick, white sash windows, limestone entrance",
+      "height": 20,
+      "wallTop": 15.5,
+      "wall": "georgian",
+      "floors": 4,
+      "belts": [
+        4.4
+      ],
+      "roof": "hipped",
+      "roofH": 4.5,
+      "run": 6,
+      "roofColor": "slate",
+      "roofSimplify": 3
+    },
+    "Davenport Hall": {
+      "note": "1901 (College of Agriculture): orange-red brick with tan stone trim, hipped grey roofs, two-storey colonnade",
+      "height": 21,
+      "wallTop": 17,
+      "wall": "classical",
+      "tint": "#ffd9c0",
+      "floors": 4,
+      "plinth": 1.0,
+      "belts": [
+        9.0
+      ],
+      "roof": "hipped",
+      "roofH": 4,
+      "run": 6,
+      "roofColor": "grey-slate",
+      "features": [
+        {
+          "type": "portico",
+          "side": "W",
+          "columns": 4,
+          "width": 12,
+          "height": 8.4,
+          "base": 0.6,
+          "depth": 2.2,
+          "order": "ionic",
+          "antae": true,
+          "antaeWidth": 1.8,
+          "color": "#e6d9c0",
+          "at": [
+            55,
+            56
+          ]
+        }
+      ],
+      "roofSimplify": 3
+    },
+    "Noyes Laboratory": {
+      "note": "1902 (east wing 1916): red brick, rusticated limestone ground floor, round-arched windows, big arched stone entrance",
+      "height": 18,
+      "wallTop": 18,
+      "wall": "classical",
+      "floors": 4,
+      "base": {
+        "h": 4.6,
+        "wall": "rubble"
+      },
+      "belts": [
+        14.2
+      ],
+      "features": [
+        {
+          "type": "arch",
+          "side": "W",
+          "width": 3.8,
+          "height": 5.6,
+          "depth": 1.6,
+          "thickness": 1.4,
+          "color": "#c4bdb0",
+          "top": 7.4
+        }
+      ]
+    },
+    "Chemistry Annex": {
+      "height": 13,
+      "wallTop": 13,
+      "wall": "classical",
+      "floors": 3
+    },
+    "Smith Memorial Hall": {
+      "note": "Beaux-Arts (1917-21): brick and limestone; four Ionic columns in antis under a limestone pediment",
+      "height": 14,
+      "wallTop": 14,
+      "wall": "classical",
+      "floors": 3,
+      "plinth": 2.0,
+      "plinthColor": "#d4cdbe",
+      "belts": [],
+      "features": [
+        {
+          "type": "portico",
+          "side": "W",
+          "columns": 4,
+          "width": 12,
+          "height": 9.4,
+          "base": 2.0,
+          "depth": 1.8,
+          "order": "ionic",
+          "antae": true,
+          "antaeWidth": 2.0,
+          "pediment": true,
+          "pitch": 15,
+          "color": "#e6e1d5"
+        }
+      ]
+    },
+    "Harker Hall": {
+      "note": "1878 Second Empire (Ricker & Van Osdell): red-orange brick, cream stone trim and quoins, slate roof with dormers",
+      "height": 17.5,
+      "wallTop": 13,
+      "wall": "victorian",
+      "tint": "#ffe0cc",
+      "floors": 3,
+      "plinth": 1.6,
+      "plinthColor": "#c9bfa9",
+      "belts": [
+        5.0,
+        9.0
+      ],
+      "quoins": "#e4d6b6",
+      "roof": "mansard",
+      "roofH": 4.5,
+      "run": 2.2,
+      "roofColor": "slate",
+      "dormers": {
+        "spacing": 3.4,
+        "w": 1.2,
+        "h": 1.7,
+        "back": 0.5,
+        "color": "#e9dfc9"
+      },
+      "chimneys": {
+        "count": 1,
+        "h": 2.4,
+        "w": 1.6,
+        "d": 1.6
+      }
+    },
+    "Natural History Building": {
+      "note": "1892 High Victorian Gothic (Ricker): red brick over a rough grey stone ground floor, steep slate roof with small dormers, stone-trimmed end gables",
+      "height": 24,
+      "wallTop": 16.5,
+      "wall": "victorian",
+      "floors": 4,
+      "base": {
+        "h": 4.3,
+        "wall": "rubble"
+      },
+      "belts": [
+        8.6,
+        12.7
+      ],
+      "roof": "hipped",
+      "roofH": 7.5,
+      "run": 7.5,
+      "roofColor": "slate",
+      "dormers": {
+        "spacing": 4.2,
+        "w": 1.15,
+        "h": 1.5
+      },
+      "features": [
+        {
+          "type": "gable",
+          "side": "W",
+          "at": [
+            77,
+            -234
+          ],
+          "width": 13,
+          "pitch": 55,
+          "window": "single",
+          "proud": 0.6
+        },
+        {
+          "type": "gable",
+          "side": "W",
+          "at": [
+            77,
+            -165
+          ],
+          "width": 13,
+          "pitch": 55,
+          "window": "single",
+          "proud": 0.6
+        }
+      ]
+    },
+    "Main Library": {
+      "note": "Charles Platt, 1926-29: red brick Georgian Revival, green slate roof with eleven dormers and four tall chimneys, three limestone entrance arches on the east facade",
+      "height": 21.5,
+      "wallTop": 15.5,
+      "wall": "georgian",
+      "floors": 3,
+      "quoins": true,
+      "belts": [
+        4.4
+      ],
+      "roof": "hipped",
+      "roofH": 6,
+      "run": 7,
+      "roofColor": "green-slate",
+      "dormers": {
+        "spacing": 4.6
+      },
+      "chimneys": {
+        "count": 4,
+        "h": 4.5,
+        "w": 1.5,
+        "d": 2.8
+      },
+      "features": [
+        {
+          "type": "arch",
+          "side": "E",
+          "at": [
+            -90.7,
+            326.4
+          ],
+          "width": 2.6,
+          "height": 4.6,
+          "depth": 0.8,
+          "thickness": 0.7,
+          "color": "#ddd6c8",
+          "steps": false
+        },
+        {
+          "type": "arch",
+          "side": "E",
+          "at": [
+            -90.7,
+            331.2
+          ],
+          "width": 2.6,
+          "height": 4.6,
+          "depth": 0.8,
+          "thickness": 0.7,
+          "color": "#ddd6c8"
+        },
+        {
+          "type": "arch",
+          "side": "E",
+          "at": [
+            -90.7,
+            336.0
+          ],
+          "width": 2.6,
+          "height": 4.6,
+          "depth": 0.8,
+          "thickness": 0.7,
+          "color": "#ddd6c8",
+          "steps": false
+        }
+      ],
+      "roofSimplify": 4.5
+    },
+    "Coble Hall": {
+      "wall": "georgian",
+      "floors": 3,
+      "height": 15.5,
+      "wallTop": 11.5,
+      "roof": "hipped",
+      "roofH": 4,
+      "roofColor": "slate"
+    },
+    "Roger Adams Laboratory": {
+      "wall": "classical"
+    },
+    "Burrill Hall": {
+      "wall": "brick",
+      "note": "1960s modern brick"
+    },
+    "Morrill Hall": {
+      "wall": "brick"
+    },
+    "Medical Sciences Building": {
+      "wall": "brick"
+    },
+    "Psychology Building": {
+      "wall": "concrete"
+    },
+    "Literatures, Cultures & Linguistics Building": {
+      "wall": "brick"
+    },
+    "Illini Union Bookstore": {
+      "wall": "brick"
+    },
+    "Illini Union Art Gallery": {
+      "skip": true,
+      "note": "tagged building=no inside the Union"
+    }
   }
 }
