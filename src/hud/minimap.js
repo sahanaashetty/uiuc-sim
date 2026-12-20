@@ -1,9 +1,9 @@
 // North-up minimap: the area is drawn once to an offscreen canvas, then each
 // frame copies the window around the player and draws a heading arrow on top.
 
-import { GROUND_COLORS } from '../scene/world.js';
+import { GROUND_COLORS } from '../scene/ground.js';
 
-const css = (hex) => `#${hex.toString(16).padStart(6, '0')}`;
+const css = (c) => (typeof c === 'number' ? `#${c.toString(16).padStart(6, '0')}` : c);
 
 export class Minimap {
   constructor(canvas) {
@@ -49,6 +49,12 @@ export class Minimap {
       g.strokeStyle = css(GROUND_COLORS[l.kind] ?? GROUND_COLORS.path);
       g.lineWidth = Math.max(1, l.w * scale);
       g.stroke();
+    }
+    g.fillStyle = 'rgba(52,92,40,0.55)';
+    for (const [tx, tz, , , r] of area.trees || []) {
+      g.beginPath();
+      g.arc(X(tx), Z(tz), Math.max(1.5, r * 0.8 * scale), 0, Math.PI * 2);
+      g.fill();
     }
     g.fillStyle = '#8c5a4a';
     g.strokeStyle = '#5b3a30';

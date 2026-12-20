@@ -8,7 +8,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
-import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures } from './textures.js';
+import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures } from './textures.js';
 
 const col = (hex) => new THREE.Color(hex);
 const TRIM = { brick: '#e4dccb', buff: '#ece4d2', stone: '#d9ccb0', concrete: '#d2cec5', glass: '#b6bdc1', housing: '#f2eee6', parking: '#c3bfb6', industrial: '#8d9295' };
@@ -50,12 +50,18 @@ function roofShapeFor(b, area) {
 }
 
 function roofColour(b, shape, r) {
-  if (b.roofCol) return col(b.roofCol).lerp(col('#7d7d78'), 0.25);
+  if (b.roofCol) return col(b.roofCol).lerp(col('#8a8a85'), 0.25);
   if (/copper/.test(b.roofMat || '')) return col('#5f9a88');
-  if (/dome|onion|round/.test(shape)) return col('#6a9b8b');
-  if (shape === 'flat') return col('#6d7073').multiplyScalar(0.92 + r() * 0.16);
-  if (HOUSE_USES.has(b.use || '')) return col(['#5b524b', '#4d5057', '#6a4c40', '#57534d'][Math.floor(r() * 4)]);
-  return col(r() < 0.25 ? '#8c4a37' : '#5a6068');
+  if (/dome|onion/.test(shape)) return col('#6a9b8b');
+  if (shape === 'round') return col('#7d8489');
+  const x = r();
+  if (shape === 'flat') {
+    // Light membrane, grey gravel or dark rubber.
+    const base = x < 0.4 ? '#c4c3bd' : x < 0.75 ? '#9a968f' : '#6a6d70';
+    return col(base).multiplyScalar(0.94 + r() * 0.1);
+  }
+  if (HOUSE_USES.has(b.use || '')) return col(['#6b6259', '#5d6068', '#7a5a4c', '#67635c'][Math.floor(x * 4)]);
+  return col(x < 0.15 ? '#8a5a48' : x < 0.6 ? '#62676d' : '#575b60');
 }
 
 function wallTint(b, style, r) {
@@ -68,6 +74,12 @@ function wallTint(b, style, r) {
 /** Builds every visible building and part. Returns { group, setNight, triangles }. */
 export function buildBuildings(area, { anisotropy = 4 } = {}) {
   const textures = makeFacadeTextures(anisotropy);
+  const roofTex = makeRoofTextures(anisotropy);
+  const roofs = { flat: new GeoBuilder(), pitched: new GeoBuilder() };
+  const roofMats = {
+    flat: new THREE.MeshLambertMaterial({ map: roofTex.flat, vertexColors: true }),
+    pitched: new THREE.MeshLambertMaterial({ map: roofTex.shingle, vertexColors: true }),
+  };
   const facade = {};
   const facadeMats = {};
   for (const [style, t] of Object.entries(textures)) {
@@ -82,7 +94,7 @@ export function buildBuildings(area, { anisotropy = 4 } = {}) {
   const visible = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
   for (const b of visible) {
     try {
-      addBuilding(b, facade, plain);
+      addBuilding(b, facade, plain, roofs);
     } catch (err) {
       console.warn('skipped building', b.id, err);
     }
@@ -97,8 +109,13 @@ export function buildBuildings(area, { anisotropy = 4 } = {}) {
     const m = gb.mesh(facadeMats[style], { name: `facade-${style}` });
     if (m) group.add(m);
   }
-  const pm = plain.mesh(plainMat, { name: 'building-trim-roofs-doors' });
+  const pm = plain.mesh(plainMat, { name: 'building-trim-doors' });
   if (pm) group.add(pm);
+  for (const [kind, gb] of Object.entries(roofs)) {
+    triangles += gb.triangles;
+    const m = gb.mesh(roofMats[kind], { name: `roofs-${kind}` });
+    if (m) group.add(m);
+  }
 
   return {
     group,
@@ -109,7 +126,7 @@ export function buildBuildings(area, { anisotropy = 4 } = {}) {
   };
 }
 
-function addBuilding(b, facade, plain) {
+function addBuilding(b, facade, plain, roofs) {
   const r = rng(hashString(b.id));
   let outer = toPairs(b.outer);
   let holes = (b.holes || []).map(toPairs);
@@ -213,8 +230,8 @@ function addBuilding(b, facade, plain) {
         }
       });
       const innerRings = rings.map((ring, ri) => offsetRing(ring, -0.32, ri > 0));
-      if (innerRings.every(Boolean)) plain.cap(innerRings, wallTop + 0.02, roofC);
-      else plain.cap(rings, capY, roofC);
+      if (innerRings.every(Boolean)) roofs.flat.cap(innerRings, wallTop + 0.02, roofC);
+      else roofs.flat.cap(rings, capY, roofC);
       parapet = true;
       addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
     }
@@ -224,10 +241,10 @@ function addBuilding(b, facade, plain) {
 
   // Roof
   if (b.canopy) {
-    plain.cap(rings, wallTop, roofC);
+    roofs.flat.cap(rings, wallTop, roofC);
   } else if (flatRoof) {
     // Roof-only parts with a flat roof would just duplicate the outline's roof.
-    if (!parapet && !b.roofOnly) plain.cap(rings, wallTop, roofC);
+    if (!parapet && !b.roofOnly) roofs.flat.cap(rings, wallTop, roofC);
   } else if (/dome|onion|round/.test(shape)) {
     addDome(plain, outer, cx, cz, wallTop, roofH, roofC, shape === 'onion');
   } else if (shape === 'pyramidal') {
@@ -237,7 +254,8 @@ function addBuilding(b, facade, plain) {
     for (let i = 0; i < eave.length; i++) {
       const j = (i + 1) % eave.length;
       const n = normals[i];
-      plain.tri([eave[i][0], wallTop, eave[i][1]], [eave[j][0], wallTop, eave[j][1]], apex, roofC, [n[0], 0.8, n[1]]);
+      const [ua, ub, uc] = slopeUVs(eave[i], eave[j], [[apex[0], apex[2]]], n, roofH);
+      roofs.pitched.tri([eave[i][0], wallTop, eave[i][1]], [eave[j][0], wallTop, eave[j][1]], apex, roofC, [n[0], 0.8, n[1]], ua, ub, uc[0]);
     }
     if (eave !== outer) addSoffit(plain, outer, eave, wallTop, trim);
   } else if (inset) {
@@ -248,11 +266,25 @@ function addBuilding(b, facade, plain) {
     for (let i = 0; i < eave.length; i++) {
       const j = (i + 1) % eave.length;
       const n = normals[i];
-      plain.quad([eave[i][0], wallTop - 0.05, eave[i][1]], [eave[j][0], wallTop - 0.05, eave[j][1]], [ridge[j][0], ridgeY, ridge[j][1]], [ridge[i][0], ridgeY, ridge[i][1]], roofC, [n[0], 1, n[1]]);
+      const [ua, ub, [uc, ud]] = slopeUVs(eave[i], eave[j], [ridge[j], ridge[i]], n, roofH + 0.05);
+      roofs.pitched.quad([eave[i][0], wallTop - 0.05, eave[i][1]], [eave[j][0], wallTop - 0.05, eave[j][1]], [ridge[j][0], ridgeY, ridge[j][1]], [ridge[i][0], ridgeY, ridge[i][1]], roofC, [n[0], 1, n[1]], [ua, ub, uc, ud]);
     }
-    plain.cap([ridge], ridgeY, roofC.clone().multiplyScalar(0.92));
+    roofs.flat.cap([ridge], ridgeY, roofC.clone().multiplyScalar(0.92));
     if (eave !== outer) addSoffit(plain, outer, eave, wallTop - 0.05, trim);
   }
+}
+
+/**
+ * Texture coordinates in metres for one roof slope: u runs along the eave from
+ * a to b, v runs up the slope (true length, not plan length) to the `top` points.
+ */
+function slopeUVs(a, b, top, n, rise) {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+  const run = Math.max(0.01, Math.max(...top.map((p) => (a[0] - p[0]) * n[0] + (a[1] - p[1]) * n[1])));
+  const k = Math.hypot(run, rise) / run;
+  const uv = (p) => [(p[0] - a[0]) * t[0] + (p[1] - a[1]) * t[1], ((a[0] - p[0]) * n[0] + (a[1] - p[1]) * n[1]) * k];
+  return [uv(a), uv(b), top.map(uv)];
 }
 
 function addSoffit(plain, ring, eave, y, color) {

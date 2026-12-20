@@ -1,16 +1,22 @@
 // 2D collision: the player is a circle, buildings are footprint polygons.
 // The ground is flat, so no physics engine is needed: push the circle out of
-// any wall segment it overlaps. Segments are bucketed in a uniform grid.
+// any wall segment it overlaps. Tree trunks and poles are circles; benches,
+// fences and hedges are extra segments. Everything is bucketed in a uniform grid.
 
 const CELL = 16; // meters
 
 export class Collider {
-  /** @param {Array} buildings area.buildings (flat [x,z,...] rings) */
-  constructor(buildings, { eyeHeight = 1.7 } = {}) {
+  /**
+   * @param {Array} buildings area.buildings (flat [x,z,...] rings)
+   * @param {object} opts { circles: [[x, z, r]], segments: [[ax, az, bx, bz]] } for smaller obstacles
+   */
+  constructor(buildings, { eyeHeight = 1.7, circles = [], segments = [] } = {}) {
     this.segs = []; // [ax, az, bx, bz]
     this.grid = new Map(); // cell key -> segment indices
     this.polyGrid = new Map(); // cell key -> building indices (for inside tests)
     this.polys = [];
+    this.circles = []; // [x, z, r]
+    this.circleGrid = new Map();
 
     buildings.forEach((b) => {
       // Canopies and raised structures (bridges, overhangs) don't block walking.
@@ -28,6 +34,14 @@ export class Collider {
       const [x0, z0, x1, z1] = this.polys[pi].bbox;
       this.forCells(x0, z0, x1, z1, (k) => push(this.polyGrid, k, pi));
     });
+    for (const [ax, az, bx, bz] of segments) this.addSeg(ax, az, bx, bz);
+    for (const [x, z, r] of circles) this.addCircle(x, z, r);
+  }
+
+  addCircle(x, z, r) {
+    const idx = this.circles.length;
+    this.circles.push([x, z, r]);
+    this.forCells(x - r, z - r, x + r, z + r, (k) => push(this.circleGrid, k, idx));
   }
 
   addSeg(ax, az, bx, bz) {
@@ -76,6 +90,30 @@ export class Collider {
           }
         }
       });
+      const seenC = new Set();
+      this.forCells(x - r, z - r, x + r, z + r, (k) => {
+        for (const ci of this.circleGrid.get(k) || []) {
+          if (seenC.has(ci)) continue;
+          seenC.add(ci);
+          const [cx, cz, cr] = this.circles[ci];
+          let ox = x - cx;
+          let oz = z - cz;
+          const d = Math.hypot(ox, oz);
+          const min = r + cr;
+          if (d < min) {
+            if (d < 1e-6) {
+              ox = 1;
+              oz = 0;
+            } else {
+              ox /= d;
+              oz /= d;
+            }
+            x = cx + ox * min;
+            z = cz + oz * min;
+            moved = true;
+          }
+        }
+      });
       if (!moved) break;
     }
     return [x, z];
@@ -104,7 +142,7 @@ export class Collider {
     return -1;
   }
 
-  /** Distance from (x, z) to the nearest wall, or maxR if none is closer. */
+  /** Distance from (x, z) to the nearest wall or obstacle, or maxR if none is closer. */
   clearance(x, z, maxR = 30) {
     let best = maxR;
     const seen = new Set();
@@ -117,6 +155,15 @@ export class Collider {
         const dz = bz - az;
         const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1e-9)));
         best = Math.min(best, Math.hypot(x - ax - t * dx, z - az - t * dz));
+      }
+    });
+    const seenC = new Set();
+    this.forCells(x - maxR, z - maxR, x + maxR, z + maxR, (k) => {
+      for (const ci of this.circleGrid.get(k) || []) {
+        if (seenC.has(ci)) continue;
+        seenC.add(ci);
+        const [cx, cz, cr] = this.circles[ci];
+        best = Math.min(best, Math.max(0, Math.hypot(x - cx, z - cz) - cr));
       }
     });
     return best;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseLength, buildingHeights, lineKind, areaKind, makeProjection, bboxAround,
-  assembleRings, simplifyRing, processOverpass,
+  assembleRings, simplifyRing, processOverpass, treeFromTags, propKind, crossingStyle, PROP_KINDS,
 } from '../src/osm/process.js';
 
 test('parseLength handles meters, feet and junk', () => {
@@ -98,4 +98,75 @@ test('processOverpass builds buildings with holes, areas and lines', () => {
   assert.equal(a.areas.length, 1);
   assert.equal(a.lines.length, 1);
   assert.equal(a.attribution, '© OpenStreetMap contributors');
+});
+
+test('floor counts and building-type defaults', () => {
+  assert.equal(buildingHeights({ 'building:levels': '4' }).floors, 4);
+  assert.equal(buildingHeights({ 'building:levels': '6', 'building:min_level': '2' }).floors, 4, 'floors above the gap');
+  assert.equal(buildingHeights({ building: 'house' }).h, 7, 'houses default to 2 levels');
+});
+
+test('trees, street furniture and crosswalk paint from tags', () => {
+  const oak = treeFromTags({ species: 'Quercus alba' }, 1);
+  assert.equal(oak.form, 1, 'oaks spread');
+  assert.ok(oak.h > 5 && oak.r > 2);
+  assert.equal(treeFromTags({ leaf_type: 'needleleaved' }, 2).form, 5, 'conifers are conical');
+  assert.equal(treeFromTags({ species: 'Vacant Site Small' }, 3), null, 'empty planting sites are skipped');
+  assert.equal(treeFromTags({ height: '22' }, 4).h, 22);
+  assert.equal(propKind({ amenity: 'bench' }), 'bench');
+  assert.equal(propKind({ highway: 'street_lamp' }), 'lamp');
+  assert.equal(propKind({ amenity: 'cafe' }), null);
+  assert.equal(crossingStyle({ crossing: 'zebra' }), 'zebra');
+  assert.equal(crossingStyle({ 'crossing:markings': 'lines' }), 'lines');
+  assert.equal(crossingStyle({ crossing: 'unmarked' }), null);
+});
+
+test('processOverpass v2: parts, doors, trees, props and fence gaps', () => {
+  const center = { lat: 40, lon: -88 };
+  const proj = makeProjection(center.lat, center.lon);
+  const pt = (x, z) => {
+    const [lat, lon] = proj.toLatLon(x, z);
+    return { lat, lon };
+  };
+  const way = (id, tags, pts) => ({ type: 'way', id, tags, geometry: pts.map(([x, z]) => pt(x, z)) });
+  const square = (cx, cz, r) => [[cx - r, cz - r], [cx + r, cz - r], [cx + r, cz + r], [cx - r, cz + r], [cx - r, cz - r]];
+  const node = (id, x, z, tags) => ({ type: 'node', id, ...pt(x, z), tags });
+  const raw = {
+    elements: [
+      way(1, { building: 'yes', 'building:levels': '3' }, square(0, 0, 10)),
+      way(2, { 'building:part': 'yes', height: '30', min_height: '10', 'roof:shape': 'pyramidal' }, square(5, 5, 3)),
+      way(3, { building: 'yes' }, square(100, 0, 5)),
+      way(4, { 'building:part': 'yes', height: '5' }, square(100, 0, 5)),
+      node(10, 0, 0, { natural: 'tree' }),
+      node(11, 40, 0, { natural: 'tree', species: 'Quercus alba' }),
+      node(12, 0, -10, { entrance: 'main' }),
+      way(20, { highway: 'footway' }, [[-50, 30], [50, 30]]),
+      node(13, 0, 33, { amenity: 'bench' }),
+      way(21, { barrier: 'fence' }, [[0, 20], [0, 40]]),
+    ],
+  };
+  const a = processOverpass(raw, { center, name: 'Test', size: 1000 });
+  assert.equal(a.version, 2);
+
+  const tower = a.parts.find((p) => p.id === 'way/2');
+  assert.equal(tower.over, 1, 'a part rising above its outline is drawn over it');
+  assert.equal(tower.roof, 'pyramidal');
+  assert.equal(a.buildings.find((b) => b.id === 'way/3').hasParts, 1, 'an outline covered by parts is hidden');
+
+  assert.equal(a.trees.length, 1, 'the tree inside a building is dropped');
+  assert.equal(a.trees[0][2], 1);
+
+  assert.equal(a.doors.length, 1);
+  const [, dz, nx, nz, main] = a.doors[0];
+  assert.ok(Math.abs(dz + 10) < 0.2 && main === 1);
+  assert.ok(nz < -0.9 && Math.abs(nx) < 0.1, 'door faces out (north) of the north wall');
+
+  const bench = a.props.find((p) => p[2] === PROP_KINDS.indexOf('bench'));
+  assert.ok(Math.abs(Math.abs(bench[3]) - Math.PI) < 0.05, 'bench turned to face the path to its north');
+
+  assert.equal(a.barriers.length, 2, 'the fence is cut where the path crosses it');
+  for (const b of a.barriers) {
+    const zs = b.pts.filter((_, i) => i % 2 === 1);
+    assert.ok(zs.every((z) => z < 28.6 || z > 31.4), `gap clears the 2.4 m path: ${zs}`);
+  }
 });

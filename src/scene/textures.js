@@ -244,9 +244,25 @@ export function makeFacadeTextures(anisotropy = 4) {
     const lit = () => false; // daytime map never draws lit glass
     const emissive = (x, y, w, h, strength = 1) => {
       if (litRand() > (style === 'parking' ? 1 : 0.38)) return;
-      const warm = 0.75 + litRand() * 0.25;
-      eg.fillStyle = `rgba(${Math.round(255 * warm * strength)},${Math.round(214 * warm * strength)},${Math.round(150 * warm * strength)},1)`;
+      // Warm or cool interior light, brightest near the ceiling, with the frame bars dark.
+      const k = (0.55 + litRand() * 0.45) * strength;
+      const cool = litRand() < 0.25;
+      const [R, G, B] = cool ? [205, 220, 235] : [255, 206, 140];
+      const grad = eg.createLinearGradient(0, y, 0, y + h);
+      grad.addColorStop(0, `rgb(${Math.round(R * k)},${Math.round(G * k)},${Math.round(B * k)})`);
+      grad.addColorStop(1, `rgb(${Math.round(R * k * 0.55)},${Math.round(G * k * 0.55)},${Math.round(B * k * 0.55)})`);
+      eg.fillStyle = grad;
       eg.fillRect(x + 1, y + 1, w - 2, h - 2);
+      if (style !== 'parking' && style !== 'glass') {
+        eg.fillStyle = '#000';
+        eg.fillRect(x + w / 2 - 1.5, y, 3, h);
+        eg.fillRect(x, y + h / 2 - 1.5, w, 3);
+      }
+      if (litRand() < 0.4) {
+        // A drawn blind on some lit windows.
+        eg.fillStyle = `rgba(0,0,0,${0.35 + litRand() * 0.3})`;
+        eg.fillRect(x + 1, y + 1, w - 2, (h - 2) * (0.2 + litRand() * 0.4));
+      }
     };
     DRAW[style](g, spec, r, lit, emissive);
     const map = new THREE.CanvasTexture(c);
@@ -441,4 +457,65 @@ export function makeFenceTexture() {
   t.wrapS = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+/**
+ * Light, tileable roof surfaces (buildings tint them per roof): 'flat' is a
+ * membrane with seams and grit, 1 tile = 8 m; 'shingle' is staggered slate rows
+ * running along the eave, 1 tile = 4 m.
+ */
+export function makeRoofTextures(anisotropy = 4) {
+  const S = 256;
+  const out = {};
+  {
+    const [c, g] = canvas(S, S);
+    const r = rng(5150);
+    g.fillStyle = '#d6d5d0';
+    g.fillRect(0, 0, S, S);
+    for (let i = 0; i < 5000; i++) {
+      const l = r();
+      g.fillStyle = l < 0.5 ? `rgba(60,58,55,${0.05 + r() * 0.08})` : `rgba(255,255,250,${0.05 + r() * 0.08})`;
+      g.fillRect(r() * S, r() * S, 1 + r() * 2, 1 + r() * 2);
+    }
+    for (let k = 0; k < 6; k++) {
+      // a few big stains so tiling is less obvious
+      const x = r() * S, y = r() * S, rad = 20 + r() * 50;
+      const grad = g.createRadialGradient(x, y, 0, x, y, rad);
+      grad.addColorStop(0, `rgba(70,68,62,${0.05 + r() * 0.06})`);
+      grad.addColorStop(1, 'rgba(70,68,62,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, S, S);
+    }
+    g.fillStyle = 'rgba(80,78,72,.18)';
+    for (let y = 0; y < S; y += S / 4) g.fillRect(0, y, S, 1.5); // membrane seams every 2 m
+    out.flat = c;
+  }
+  {
+    const [c, g] = canvas(S, S);
+    const r = rng(6160);
+    const rowH = S / 16; // 25 cm rows
+    for (let row = 0; row < 16; row++) {
+      const y = row * rowH;
+      let x = row % 2 ? -11 : 0;
+      while (x < S) {
+        const w = 18 + r() * 10;
+        const l = 0.72 + r() * 0.24;
+        g.fillStyle = `rgb(${Math.round(225 * l)},${Math.round(225 * l)},${Math.round(222 * l)})`;
+        g.fillRect(x, y, w - 1.2, rowH);
+        x += w;
+      }
+      g.fillStyle = 'rgba(25,25,25,.35)'; // shadow under each course
+      g.fillRect(0, y + rowH - 2, S, 2);
+    }
+    out.shingle = c;
+  }
+  for (const k of Object.keys(out)) {
+    const t = new THREE.CanvasTexture(out[k]);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = anisotropy;
+    t.repeat.set(k === 'flat' ? 1 / 8 : 1 / 4, k === 'flat' ? 1 / 8 : 1 / 4);
+    out[k] = t;
+  }
+  return out;
 }

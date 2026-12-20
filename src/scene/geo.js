@@ -238,7 +238,8 @@ export function edgeNormals(ring, isHole = false) {
     const q = ring[(i + 1) % ring.length];
     const dx = q[0] - p[0], dz = q[1] - p[1];
     const len = Math.hypot(dx, dz) || 1;
-    return [(s * -dz) / len, (s * dx) / len];
+    // With x east and z south, (dz, -dx) points out of a ring with positive signed area.
+    return [(s * dz) / len, (s * -dx) / len];
   });
 }
 

@@ -563,10 +563,12 @@ export function processOverpass(raw, opts) {
   const doors = placeDoors(entrances, buildings, r1);
   addNodeCrossings(crossingNodes, lines, r1);
   const props = orientProps(rawProps, lines, r1);
+  dropTreesInBuildings(trees, buildings);
+  const openBarriers = cutBarrierGaps(barriers, lines, r1);
 
   // Draw big areas first so small ones (flowerbeds inside a park) sit on top.
   areas.sort((a, b) => Math.abs(polyAreaFlat(b.outer)) - Math.abs(polyAreaFlat(a.outer)));
-  Object.assign(stats, { parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: barriers.length });
+  Object.assign(stats, { parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length });
 
   return {
     version: 2,
@@ -582,7 +584,7 @@ export function processOverpass(raw, opts) {
     trees,
     props,
     doors,
-    barriers,
+    barriers: openBarriers,
     stats,
   };
 }
@@ -703,7 +705,7 @@ function placeDoors(entrances, buildings, r1) {
           // Keep the door clear of corners.
           const edgeT = Math.max(1.4 / len, Math.min(1 - 1.4 / len, t));
           if (d < 1 && (!best || d < best.d) && len > 2.8)
-            best = { d, x: ax + edgeT * dx, z: az + edgeT * dz, nx: (sign * -dz) / len, nz: (sign * dx) / len };
+            best = { d, x: ax + edgeT * dx, z: az + edgeT * dz, nx: (sign * dz) / len, nz: (sign * -dx) / len };
         }
       });
     }
@@ -745,6 +747,111 @@ function addNodeCrossings(nodes, lines, r1) {
     const half = road.line.w / 2 + 0.3;
     lines.push({ kind: 'crossing', w: 3, style: c.style, pts: [r1(c.x - nx * half), r1(c.z - nz * half), r1(c.x + nx * half), r1(c.z + nz * half)] });
   }
+}
+
+/** Removes trees mapped inside a building footprint (they would poke through the roof). */
+function dropTreesInBuildings(trees, buildings) {
+  const solid = buildings
+    .filter((b) => !b.canopy && (b.min || 0) < 1)
+    .map((b) => {
+      const ring = pairs(b.outer);
+      const xs = ring.map((p) => p[0]);
+      const zs = ring.map((p) => p[1]);
+      return { ring, holes: (b.holes || []).map(pairs), box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] };
+    });
+  let w = 0;
+  for (const t of trees) {
+    const [x, z] = t;
+    const inside = solid.some(({ ring, holes, box }) =>
+      x > box[0] && z > box[1] && x < box[2] && z < box[3] && pointInRing(x, z, ring) && !holes.some((h) => pointInRing(x, z, h)),
+    );
+    if (!inside) trees[w++] = t;
+  }
+  trees.length = w;
+}
+
+/**
+ * Opens a gap in hedges, walls and fences wherever a path or road crosses
+ * them (OSM maps gates and openings as nodes we don't fetch), so walking
+ * routes stay open. Returns the remaining pieces.
+ */
+function cutBarrierGaps(barriers, lines, r1) {
+  const crossers = lines
+    .filter((l) => l.kind !== 'crossing')
+    .map((l) => {
+      const xs = l.pts.filter((_, i) => i % 2 === 0);
+      const zs = l.pts.filter((_, i) => i % 2 === 1);
+      const pad = l.w / 2 + 1;
+      return { l, box: [Math.min(...xs) - pad, Math.min(...zs) - pad, Math.max(...xs) + pad, Math.max(...zs) + pad] };
+    });
+  const out = [];
+  for (const b of barriers) {
+    const pts = pairs(b.pts);
+    const cuts = [];
+    let acc = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, az] = pts[i];
+      const [bx, bz] = pts[i + 1];
+      const ex = bx - ax, ez = bz - az;
+      const len = Math.hypot(ex, ez);
+      if (len < 1e-6) continue;
+      for (const { l, box } of crossers) {
+        if (Math.max(ax, bx) < box[0] || Math.min(ax, bx) > box[2] || Math.max(az, bz) < box[1] || Math.min(az, bz) > box[3]) continue;
+        const f = l.pts;
+        for (let j = 0; j + 3 < f.length; j += 2) {
+          const cx = f[j], cz = f[j + 1], fx = f[j + 2] - cx, fz = f[j + 3] - cz;
+          const den = ex * fz - ez * fx;
+          if (Math.abs(den) < 1e-9) continue;
+          const t = ((cx - ax) * fz - (cz - az) * fx) / den;
+          const u = ((cx - ax) * ez - (cz - az) * ex) / den;
+          if (t < 0 || t > 1 || u < 0 || u > 1) continue;
+          const sin = Math.abs(den) / (len * Math.hypot(fx, fz));
+          const half = (l.w / 2 + 0.5) / Math.max(sin, 0.35);
+          cuts.push([acc + t * len - half, acc + t * len + half]);
+        }
+      }
+      acc += len;
+    }
+    for (const piece of splitPolyline(pts, cuts)) {
+      let len = 0;
+      for (let i = 0; i + 1 < piece.length; i++) len += Math.hypot(piece[i + 1][0] - piece[i][0], piece[i + 1][1] - piece[i][1]);
+      if (len >= 0.6) out.push({ kind: b.kind, h: b.h, pts: piece.flatMap(([x, z]) => [r1(x), r1(z)]) });
+    }
+  }
+  return out;
+}
+
+/** Splits a polyline into the pieces outside the given [start, end] distance intervals. */
+function splitPolyline(pts, cuts) {
+  if (!cuts.length) return [pts];
+  cuts.sort((a, b) => a[0] - b[0]);
+  const at = (d) => {
+    let acc = 0;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const len = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      if (acc + len >= d || i + 2 === pts.length) {
+        const t = len > 0 ? Math.max(0, Math.min(1, (d - acc) / len)) : 0;
+        return { i, p: [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * t, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * t] };
+      }
+      acc += len;
+    }
+    return { i: 0, p: pts[0] };
+  };
+  let total = 0;
+  for (let i = 0; i + 1 < pts.length; i++) total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  const keep = [];
+  let from = 0;
+  for (const [s0, s1] of cuts) {
+    if (s0 > from) keep.push([from, Math.min(s0, total)]);
+    from = Math.max(from, s1);
+  }
+  if (from < total) keep.push([from, total]);
+  return keep
+    .filter(([a, b]) => b - a > 0.05)
+    .map(([a, b]) => {
+      const A = at(a), B = at(b);
+      return [A.p, ...pts.slice(A.i + 1, B.i + 1), B.p];
+    });
 }
 
 /** Turns benches toward the nearest path, bus stops toward the road, etc. Returns [x, z, kind, yaw, extra]. */

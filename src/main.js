@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { buildBuildings, buildGround, disposeObject } from './scene/world.js';
+import { buildWorld } from './scene/world.js';
+import { Environment } from './scene/sky.js';
 import { Collider, viewpointFor } from './collision.js';
 import { Player, RADIUS } from './controls/player.js';
 import { Minimap } from './hud/minimap.js';
@@ -14,23 +15,16 @@ document.body.classList.toggle('touch', isTouch);
 // ---------- renderer, scene, camera ----------
 
 const canvas = $('scene');
+// Phones get smaller textures and shadow maps, fewer leaf cards and no MSAA.
+const quality = isTouch ? 'low' : 'high';
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.NeutralToneMapping; // rolls off bright highlights, keeps colours true
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 4000);
-
-const hemi = new THREE.HemisphereLight(0xdfeaff, 0x8a7f6a, 1.4);
-const sun = new THREE.DirectionalLight(0xfff3df, 2.0);
-sun.position.set(-0.45, 1, 0.35); // afternoon sun from the southwest
-scene.add(hemi, sun);
-scene.fog = new THREE.Fog(0xbcd7ee, 160, 950);
-
-const LIGHTING = {
-  day: { sky: 0xbcd7ee, hemi: [0xdfeaff, 0x8a7f6a, 1.4], sun: [0xfff3df, 2.0], ground: 1.0 },
-  night: { sky: 0x0d1730, hemi: [0x4a5f8f, 0x1d1b15, 1.0], sun: [0x9fb4ff, 0.45], ground: 0.32 },
-};
+const camera = new THREE.PerspectiveCamera(isTouch ? 70 : 62, window.innerWidth / window.innerHeight, 0.1, 4000);
+const env = new Environment(scene, renderer, { quality });
 
 // ---------- app state ----------
 
@@ -38,7 +32,7 @@ const player = new Player(camera, canvas, { touch: isTouch });
 const minimap = new Minimap($('minimap'));
 const label = new BuildingLabel($('label'), camera);
 
-const state = { area: null, world: null, groundMats: [], collider: null, proj: null, night: false, loading: false };
+const state = { area: null, world: null, collider: null, proj: null, night: false, loading: false };
 
 function setStatus(text, isError = false) {
   const el = $('status');
@@ -49,25 +43,25 @@ function setStatus(text, isError = false) {
 /** Replaces the current scene with a new area and places the player. */
 function showArea(area, spawn) {
   if (state.world) {
-    scene.remove(state.world);
-    disposeObject(state.world);
+    scene.remove(state.world.group);
+    state.world.dispose();
   }
   const t0 = performance.now();
-  const world = new THREE.Group();
-  const ground = buildGround(area);
-  world.add(ground.group);
-  const { mesh, buildingAt } = buildBuildings(area.buildings);
-  if (mesh) world.add(mesh);
-  scene.add(world);
+  const world = buildWorld(area, {
+    quality,
+    anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()),
+    antialias: !isTouch,
+  });
+  scene.add(world.group);
 
   state.area = area;
   state.world = world;
-  state.groundMats = ground.materials;
-  state.collider = new Collider(area.buildings);
+  state.collider = new Collider(area.buildings, world.obstacles);
   state.proj = makeProjection(area.center.lat, area.center.lon);
   player.collider = state.collider;
-  label.setTarget(mesh, buildingAt, area.buildings);
+  label.setTarget(world.pick.mesh, world.pick.buildingAt, area.buildings);
   minimap.setArea(area);
+  env.invalidate();
   applyLighting();
 
   const s = spawn || area.spawn || { x: 0, z: 0, yaw: 0 };
@@ -78,7 +72,11 @@ function showArea(area, spawn) {
   document.title = `${area.name} · Walk the Map`;
   const names = [...new Set(area.buildings.map((b) => b.name).filter(Boolean))].sort();
   $('building-names').replaceChildren(...names.map((n) => Object.assign(document.createElement('option'), { value: n })));
-  console.info(`scene built in ${Math.round(performance.now() - t0)} ms: ${area.buildings.length} buildings, ${area.areas.length} areas, ${area.lines.length} lines`);
+  console.info(
+    `scene built in ${Math.round(performance.now() - t0)} ms: ${area.buildings.length} buildings, ${(area.trees || []).length} trees, ` +
+      `${(area.props || []).length} props, ${world.triangles} triangles`,
+    world.timings,
+  );
 }
 
 // ---------- loading places ----------
@@ -353,16 +351,8 @@ function toggleNight() {
 }
 
 function applyLighting() {
-  const L = state.night ? LIGHTING.night : LIGHTING.day;
-  scene.background = new THREE.Color(L.sky);
-  scene.fog.color.setHex(L.sky);
-  hemi.color.setHex(L.hemi[0]);
-  hemi.groundColor.setHex(L.hemi[1]);
-  hemi.intensity = L.hemi[2];
-  sun.color.setHex(L.sun[0]);
-  sun.intensity = L.sun[1];
-  for (const m of state.groundMats) m.color.copy(m.userData.baseColor).multiplyScalar(L.ground);
-  document.body.style.background = `#${L.sky.toString(16).padStart(6, '0')}`;
+  document.body.style.background = env.setNight(state.night);
+  if (state.world) state.world.setNight(state.night);
 }
 
 window.addEventListener('resize', () => {
@@ -379,10 +369,14 @@ let fpsT = 0;
 renderer.setAnimationLoop((now) => {
   timer.update(now);
   const dt = timer.getDelta();
+  const t = timer.getElapsed();
   player.update(dt);
-  // See farther from the air.
-  scene.fog.near = 160 + player.pos.y * 2;
-  scene.fog.far = 950 + player.pos.y * 6;
+  env.update(camera, t);
+  if (state.world) {
+    state.world.update(player.reducedMotion ? 0 : t);
+    const live = env.shadowArea;
+    state.world.setLiveShadow(live.x, live.z, live.r);
+  }
   if (player.enabled) label.update(now);
   minimap.draw(player.pos.x, player.pos.z, player.yaw);
   renderer.render(scene, camera);
@@ -390,7 +384,10 @@ renderer.setAnimationLoop((now) => {
   frames++;
   fpsT += dt;
   if (fpsT >= 0.5) {
-    if (!$('fps').hidden) $('fps').textContent = `${Math.round(frames / fpsT)} fps · ${renderer.info.render.calls} draws`;
+    if (!$('fps').hidden) {
+      const { calls, triangles } = renderer.info.render;
+      $('fps').textContent = `${Math.round(frames / fpsT)} fps · ${calls} draws · ${Math.round(triangles / 1000)}k tris`;
+    }
     frames = 0;
     fpsT = 0;
   }
@@ -399,4 +396,4 @@ renderer.setAnimationLoop((now) => {
 boot();
 
 // Handle for debugging and automated checks: open the page with ?debug.
-if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight };
+if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, renderer, scene, env };

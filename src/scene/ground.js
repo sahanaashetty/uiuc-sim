@@ -63,12 +63,13 @@ function grainMaterial(kind, noise, opts = {}) {
   return mat;
 }
 
-export function buildGround(area, { quality = 'high', noise, anisotropy = 4, shadeTrees = [] } = {}) {
+export function buildGround(area, { quality = 'high', noise, anisotropy = 4, trees = [], sunDir } = {}) {
   const group = new THREE.Group();
   group.name = 'ground';
   const E = area.size * 0.75 + 60; // half-width of the painted texture
   const px = quality === 'high' ? 4096 : 2048;
-  const { color, mask } = paint(area, E, px, shadeTrees);
+  const { color, mask } = paint(area, E, px, trees);
+  const shade = paintShadows(area, E, px / 4, trees, sunDir);
 
   // Far plane beyond the mapped area, fading into the fog.
   const far = new THREE.Mesh(
@@ -84,13 +85,25 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, sha
   map.anisotropy = anisotropy;
   const maskTex = new THREE.CanvasTexture(mask);
   maskTex.colorSpace = THREE.NoColorSpace;
+  const shadeTex = new THREE.CanvasTexture(shade);
+  shadeTex.colorSpace = THREE.NoColorSpace;
+  // Baked sun shadows cover the whole area but fade out where real-time shadows take over.
+  const uniforms = {
+    uShade: { value: shadeTex },
+    uShadeK: { value: 0.5 },
+    uLive: { value: new THREE.Vector3(0, 0, 0) }, // x, z, radius of the real-time shadow area
+  };
   const groundMat = new THREE.MeshLambertMaterial({ map, depthTest: false, depthWrite: false });
   groundMat.onBeforeCompile = (shader) => {
     shader.uniforms.uMask = { value: maskTex };
     shader.uniforms.uNoise = { value: noise };
     shader.uniforms.uSize = { value: E * 2 };
+    Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;')
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;',
+      )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
@@ -106,7 +119,9 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, sha
         vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
         float paverK = (0.86 + 0.25 * nB) * (1.0 - 0.28 * (1.0 - smoothstep(0.0, 1.0, min(e.x, e.y))));
         float g = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0);
-        diffuseColor.rgb *= g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK;`,
+        diffuseColor.rgb *= g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK;
+        float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
+        diffuseColor.rgb *= mix(1.0, uShadeK, (1.0 - texture2D(uShade, vMapUv).r) * live);`,
       );
   };
   groundMat.customProgramCacheKey = () => 'painted-ground';
@@ -158,7 +173,20 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, sha
     mesh.renderOrder = order;
     group.add(mesh);
   }
-  return { group };
+  return {
+    group,
+    setNight(night) {
+      uniforms.uShadeK.value = night ? 0.85 : 0.5;
+    },
+    /** Where real-time shadows are drawn, so baked ones fade out there. */
+    setLiveShadow(x, z, r) {
+      uniforms.uLive.value.set(x, z, r);
+    },
+    dispose() {
+      maskTex.dispose();
+      shadeTex.dispose();
+    },
+  };
 }
 
 // ---------- flat geometry ----------
@@ -273,7 +301,7 @@ function paintCrossing(gb, pts, style, white) {
 
 // ---------- painted ground texture ----------
 
-function paint(area, E, px, shadeTrees) {
+function paint(area, E, px, trees) {
   const color = document.createElement('canvas');
   color.width = color.height = px;
   const mask = document.createElement('canvas');
@@ -323,29 +351,75 @@ function paint(area, E, px, shadeTrees) {
   g.shadowColor = 'rgba(25,30,22,0.55)';
   g.shadowBlur = 2.2 * s;
   g.fillStyle = 'rgba(60,62,55,0.5)';
+  g.beginPath();
   for (const b of area.buildings) {
     if ((b.min || 0) > 0.5 || b.canopy) continue;
-    pathOf(g, b);
-    g.fill('evenodd');
+    for (const f of [b.outer, ...(b.holes || [])]) {
+      g.moveTo(f[0], f[1]);
+      for (let i = 2; i < f.length; i += 2) g.lineTo(f[i], f[i + 1]);
+      g.closePath();
+    }
   }
+  g.fill('evenodd');
   g.restore();
 
-  // Shade under tree canopies, and mulch rings at the trunks.
-  for (const t of shadeTrees) {
-    const [x, z, , , cr] = t;
-    const grad = g.createRadialGradient(x, z, 0, x, z, cr * 1.05);
-    grad.addColorStop(0, 'rgba(30,40,20,0.28)');
-    grad.addColorStop(1, 'rgba(30,40,20,0)');
-    g.fillStyle = grad;
-    g.beginPath();
-    g.arc(x, z, cr * 1.05, 0, Math.PI * 2);
-    g.fill();
+  // Mulch rings at the trunks.
+  for (const t of trees) {
+    const [x, z] = t;
     g.fillStyle = 'rgba(96,74,52,0.75)';
     g.beginPath();
     g.ellipse(x, z, 0.9 + r() * 0.4, 0.8 + r() * 0.4, r() * 3, 0, Math.PI * 2);
     g.fill();
   }
   return { color, mask };
+}
+
+/**
+ * Soft sun shadows of every building and tree, as seen on flat ground: each
+ * footprint swept from its base to its top along the sun direction. White = lit.
+ */
+function paintShadows(area, E, px, trees, sunDir) {
+  const make = () => {
+    const c = document.createElement('canvas');
+    c.width = c.height = px;
+    return [c, c.getContext('2d')];
+  };
+  const [raw, g] = make();
+  const s = px / (2 * E);
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, px, px);
+  if (!sunDir || sunDir.y <= 0.05) return raw;
+  g.setTransform(s, 0, 0, s, E * s, E * s);
+  const ox = -sunDir.x / sunDir.y, oz = -sunDir.z / sunDir.y; // ground offset per metre of height
+  g.fillStyle = '#000';
+  const casters = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
+  for (const b of casters) {
+    // One path per building: its copies share a winding, so 'nonzero' unions them.
+    const f = b.outer;
+    const y0 = b.min || 0;
+    const steps = Math.max(1, Math.ceil(((b.h - y0) * Math.hypot(ox, oz)) / 1.5));
+    g.beginPath();
+    for (let k = 0; k <= steps; k++) {
+      const y = y0 + ((b.h - y0) * k) / steps;
+      g.moveTo(f[0] + ox * y, f[1] + oz * y);
+      for (let i = 2; i < f.length; i += 2) g.lineTo(f[i] + ox * y, f[i + 1] + oz * y);
+      g.closePath();
+    }
+    g.fill('nonzero');
+  }
+  // Tree crowns: round blobs at the crown's height.
+  g.fillStyle = 'rgba(0,0,0,0.7)';
+  for (const [x, z, form, h, r] of trees) {
+    const y = h * (form === 5 ? 0.45 : 0.62);
+    g.beginPath();
+    g.ellipse(x + ox * y, z + oz * y, r * 0.95, r * 0.95, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  // Soften everything in one pass.
+  const [out, o] = make();
+  o.filter = `blur(${Math.max(1, 0.9 * s).toFixed(2)}px)`;
+  o.drawImage(raw, 0, 0);
+  return out;
 }
 
 /** Alternating light bands across a polygon, along its longest edge (mowing stripes, crop rows). */

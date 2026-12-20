@@ -56,6 +56,15 @@ test('viewpointFor stands outside and faces the building', () => {
   assert.ok(fx * -v.x + fz * -v.z > 0, 'forward vector points at the center');
 });
 
+test('tree trunks and benches block walking', () => {
+  const c = new Collider([], { circles: [[0, 0, 0.3]], segments: [[-1, 5, 1, 5]] });
+  const [x, z] = c.move(0, 3, 0, -6, 0.35);
+  assert.ok(Math.hypot(x, z) >= 0.65 - 1e-6, 'pushed around the trunk, not through it');
+  const [, z2] = c.move(0, 8, 0, -6, 0.35);
+  assert.ok(z2 >= 5.35 - 1e-6, 'stopped at the bench');
+  assert.ok(c.clearance(0, 2) <= 1.7 + 1e-6, 'clearance counts trunks');
+});
+
 test('baked UIUC Quad: data sane, spawn open, Altgeld Hall present', () => {
   const area = JSON.parse(readFileSync(new URL('../public/data/uiuc-quad.json', import.meta.url), 'utf8'));
   assert.ok(area.buildings.length > 150);

@@ -77,3 +77,4 @@ console.log(
   `  height from: tag ${pct(s.heightFrom.height)}, levels ${pct(s.heightFrom.levels)}, override ${pct(s.heightFrom.override)}, default ${pct(s.heightFrom.default)}`,
 );
 console.log(`  ground areas ${area.areas.length}, lines ${area.lines.length}`);
+console.log(`  parts ${area.parts.length}, trees ${area.trees.length}, props ${area.props.length}, doors ${area.doors.length}, barrier pieces ${area.barriers.length}`);
