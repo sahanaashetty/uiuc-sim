@@ -1,0 +1,383 @@
+// The ground: one plane with a canvas-painted texture of every mapped area
+// (plus mowing stripes, field lines, soft shade around buildings and under trees)
+// and a shader that adds real-scale grain per surface type. Roads and paths are
+// crisp geometry on top, with curbs, sidewalk joints, lane lines and crosswalks.
+// All ground layers draw first, in a fixed order, with depth testing off, so
+// overlapping flat layers never flicker.
+
+import * as THREE from 'three';
+import { GeoBuilder, toPairs, rng } from './geo.js';
+
+export const GROUND_COLORS = {
+  base: '#97a37b',
+  grass: '#8cad5d',
+  pitch: '#7dab57',
+  shrub: '#69894a',
+  wood: '#5a7a40',
+  farmland: '#8d7a58',
+  sand: '#d7c9a1',
+  dirt: '#a18b69',
+  parking: '#7a7e81',
+  paved: '#cdc7ba',
+  pavers: '#ad7b63',
+  water: '#5f8fa6',
+  road: '#56595c',
+  service: '#696c6f',
+  cycle: '#6f7275',
+  path: '#cfc8b9',
+  steps: '#c4bdae',
+  curb: '#c9c5ba',
+};
+const PAVER_SURFACES = /paving_stones|sett|brick|cobblestone/;
+const MASK = { grass: '#000', pitch: '#000', shrub: '#000', wood: '#000', farmland: '#000', sand: '#000', dirt: '#000', parking: '#f00', paved: '#0f0', pavers: '#00f', water: '#0f0' };
+
+/** Adds real-scale grain to a Lambert material. kind: 0 asphalt, 1 concrete, 2 pavers, 3 none. */
+function grainMaterial(kind, noise, opts = {}) {
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, depthTest: false, depthWrite: false, ...opts });
+  if (kind === 3) return mat;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNoise = { value: noise };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vW;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(transformed, 1.0)).xz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float nA = texture2D(uNoise, vW * 0.29).r;
+        float nB = texture2D(uNoise, vW * 1.9).r;
+        ${
+          kind === 0
+            ? 'diffuseColor.rgb *= 0.8 + 0.34 * nB + 0.12 * (nA - 0.5);'
+            : kind === 1
+              ? 'diffuseColor.rgb *= 0.9 + 0.15 * nB + 0.1 * (nA - 0.5);'
+              : `vec2 t = vW / vec2(0.2, 0.1); t.x += 0.5 * mod(floor(t.y), 2.0);
+                 vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
+                 float grout = 1.0 - smoothstep(0.0, 1.0, min(e.x, e.y));
+                 diffuseColor.rgb *= (0.86 + 0.26 * nB) * (1.0 - 0.3 * grout);`
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => `grain${kind}`;
+  return mat;
+}
+
+export function buildGround(area, { quality = 'high', noise, anisotropy = 4, shadeTrees = [] } = {}) {
+  const group = new THREE.Group();
+  group.name = 'ground';
+  const E = area.size * 0.75 + 60; // half-width of the painted texture
+  const px = quality === 'high' ? 4096 : 2048;
+  const { color, mask } = paint(area, E, px, shadeTrees);
+
+  // Far plane beyond the mapped area, fading into the fog.
+  const far = new THREE.Mesh(
+    new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2),
+    new THREE.MeshLambertMaterial({ color: GROUND_COLORS.base, depthTest: false, depthWrite: false }),
+  );
+  far.renderOrder = -400;
+  far.name = 'ground-far';
+  group.add(far);
+
+  const map = new THREE.CanvasTexture(color);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = anisotropy;
+  const maskTex = new THREE.CanvasTexture(mask);
+  maskTex.colorSpace = THREE.NoColorSpace;
+  const groundMat = new THREE.MeshLambertMaterial({ map, depthTest: false, depthWrite: false });
+  groundMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uMask = { value: maskTex };
+    shader.uniforms.uNoise = { value: noise };
+    shader.uniforms.uSize = { value: E * 2 };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 m = texture2D(uMask, vMapUv).rgb;
+        vec2 w = vec2((vMapUv.x - 0.5) * uSize, (0.5 - vMapUv.y) * uSize);
+        float nA = texture2D(uNoise, w * 0.31).r;
+        float nB = texture2D(uNoise, w * 1.7).r;
+        float nC = texture2D(uNoise, w * 0.043).r;
+        float grassK = 0.8 + 0.26 * nB + 0.24 * (nC - 0.5) + 0.12 * (nA - 0.5);
+        float asphaltK = 0.82 + 0.3 * nB + 0.1 * (nA - 0.5);
+        float concreteK = 0.9 + 0.14 * nB + 0.08 * (nA - 0.5);
+        vec2 t = w / vec2(0.2, 0.1); t.x += 0.5 * mod(floor(t.y), 2.0);
+        vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
+        float paverK = (0.86 + 0.25 * nB) * (1.0 - 0.28 * (1.0 - smoothstep(0.0, 1.0, min(e.x, e.y))));
+        float g = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0);
+        diffuseColor.rgb *= g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK;`,
+      );
+  };
+  groundMat.customProgramCacheKey = () => 'painted-ground';
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(E * 2, E * 2).rotateX(-Math.PI / 2), groundMat);
+  plane.renderOrder = -300;
+  plane.receiveShadow = true;
+  plane.name = 'ground-painted';
+  group.add(plane);
+
+  // Roads, paths and paint.
+  const layers = {
+    curb: [new GeoBuilder(), grainMaterial(1, noise), -260],
+    asphalt: [new GeoBuilder(), grainMaterial(0, noise), -250],
+    concrete: [new GeoBuilder(), grainMaterial(1, noise), -240],
+    pavers: [new GeoBuilder(), grainMaterial(2, noise), -235],
+    joints: [new GeoBuilder(), grainMaterial(3, noise), -230],
+    paint: [new GeoBuilder(), grainMaterial(3, noise), -220],
+  };
+  const C = (hex) => new THREE.Color(hex);
+  const colors = Object.fromEntries(Object.entries(GROUND_COLORS).map(([k, v]) => [k, C(v)]));
+  const jointC = C('#a49e92');
+  const yellow = C('#e0b43c');
+  const white = C('#eeeeea');
+
+  for (const l of area.lines) {
+    const pts = toPairs(l.pts);
+    if (l.kind === 'crossing') {
+      paintCrossing(layers.paint[0], pts, l.style, white);
+      continue;
+    }
+    if (l.kind === 'road' || l.kind === 'service') {
+      if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
+      strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
+      if (l.kind === 'road') laneLines(layers.paint[0], pts, l, yellow, white);
+      continue;
+    }
+    const surf = l.surface || '';
+    if (l.kind === 'cycle' || surf === 'asphalt') strip(layers.asphalt[0], pts, l.w, colors.cycle);
+    else if (PAVER_SURFACES.test(surf)) strip(layers.pavers[0], pts, l.w, colors.pavers);
+    else {
+      strip(layers.concrete[0], pts, l.w, l.kind === 'steps' ? colors.steps : colors.path);
+      crossLines(layers.joints[0], pts, l.w, l.kind === 'steps' ? 0.32 : 1.6, jointC);
+    }
+  }
+
+  for (const [name, [gb, mat, order]] of Object.entries(layers)) {
+    const mesh = gb.mesh(mat, { castShadow: false, receiveShadow: true, name: `ground-${name}` });
+    if (!mesh) continue;
+    mesh.renderOrder = order;
+    group.add(mesh);
+  }
+  return { group };
+}
+
+// ---------- flat geometry ----------
+
+const UP = [0, 1, 0];
+
+/** A polyline buffered to width w, with round joins so corners don't gap. */
+function strip(gb, pts, w, color) {
+  const r = w / 2;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 1e-3) continue;
+    const nx = (-(bz - az) / len) * r, nz = ((bx - ax) / len) * r;
+    gb.quad([ax + nx, 0, az + nz], [bx + nx, 0, bz + nz], [bx - nx, 0, bz - nz], [ax - nx, 0, az - nz], color, UP);
+  }
+  const sides = w > 5 ? 12 : 8;
+  for (const [x, z] of pts)
+    for (let s = 0; s < sides; s++) {
+      const a0 = (s / sides) * Math.PI * 2, a1 = ((s + 1) / sides) * Math.PI * 2;
+      gb.tri([x, 0, z], [x + Math.cos(a0) * r, 0, z + Math.sin(a0) * r], [x + Math.cos(a1) * r, 0, z + Math.sin(a1) * r], color, UP);
+    }
+}
+
+/** A thin painted line offset sideways from a polyline (solid, or dashed with [on, off] meters). */
+function offsetLine(gb, pts, offset, width, color, dash = null) {
+  let phase = 0;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.5) continue;
+    const ux = (bx - ax) / len, uz = (bz - az) / len;
+    const nx = -uz, nz = ux;
+    const seg = (t0, t1) => {
+      const p0 = [ax + ux * t0 + nx * offset, az + uz * t0 + nz * offset];
+      const p1 = [ax + ux * t1 + nx * offset, az + uz * t1 + nz * offset];
+      const hw = width / 2;
+      gb.quad([p0[0] + nx * hw, 0, p0[1] + nz * hw], [p1[0] + nx * hw, 0, p1[1] + nz * hw], [p1[0] - nx * hw, 0, p1[1] - nz * hw], [p0[0] - nx * hw, 0, p0[1] - nz * hw], color, UP);
+    };
+    if (!dash) seg(0, len);
+    else {
+      const [on, off] = dash;
+      let t = -phase;
+      while (t < len) {
+        const t0 = Math.max(0, t), t1 = Math.min(len, t + on);
+        if (t1 > t0) seg(t0, t1);
+        t += on + off;
+      }
+      phase = (phase + len) % (on + off);
+    }
+  }
+}
+
+/** Lines across a path every `every` meters (sidewalk joints, step edges). */
+function crossLines(gb, pts, w, every, color) {
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < every * 1.5) continue;
+    const ux = (bx - ax) / len, uz = (bz - az) / len;
+    const nx = -uz * (w / 2 - 0.05), nz = ux * (w / 2 - 0.05);
+    for (let t = every; t < len - every * 0.5; t += every) {
+      const cx = ax + ux * t, cz = az + uz * t;
+      const hw = 0.025;
+      gb.quad([cx + nx - ux * hw, 0, cz + nz - uz * hw], [cx + nx + ux * hw, 0, cz + nz + uz * hw], [cx - nx + ux * hw, 0, cz - nz + uz * hw], [cx - nx - ux * hw, 0, cz - nz - uz * hw], color, UP);
+    }
+  }
+}
+
+function laneLines(gb, pts, l, yellow, white) {
+  const major = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(l.cls);
+  if (!l.oneway && (major || l.w >= 8)) {
+    offsetLine(gb, pts, 0.11, 0.1, yellow);
+    offsetLine(gb, pts, -0.11, 0.1, yellow);
+  }
+  const lanes = l.lanes || 0;
+  if (l.oneway && lanes >= 2) {
+    for (let k = 1; k < lanes; k++) offsetLine(gb, pts, -l.w / 2 + (k * l.w) / lanes, 0.12, white, [3, 9]);
+  } else if (!l.oneway && lanes >= 4) {
+    const per = l.w / lanes;
+    for (let k = 1; k < lanes / 2; k++) {
+      offsetLine(gb, pts, k * per, 0.12, white, [3, 9]);
+      offsetLine(gb, pts, -k * per, 0.12, white, [3, 9]);
+    }
+  }
+}
+
+/** Zebra bars, or two parallel lines, along a crossing way. */
+function paintCrossing(gb, pts, style, white) {
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az);
+    if (len < 0.8) continue;
+    const ux = (bx - ax) / len, uz = (bz - az) / len;
+    const nx = -uz, nz = ux;
+    if (style === 'lines') {
+      offsetLine(gb, [[ax, az], [bx, bz]], 1.5, 0.3, white);
+      offsetLine(gb, [[ax, az], [bx, bz]], -1.5, 0.3, white);
+      continue;
+    }
+    // Bars run parallel to traffic, spaced along the walking direction.
+    for (let t = 0.35; t + 0.5 < len; t += 1.1) {
+      const c0 = [ax + ux * t, az + uz * t], c1 = [ax + ux * (t + 0.55), az + uz * (t + 0.55)];
+      gb.quad([c0[0] + nx * 1.5, 0, c0[1] + nz * 1.5], [c1[0] + nx * 1.5, 0, c1[1] + nz * 1.5], [c1[0] - nx * 1.5, 0, c1[1] - nz * 1.5], [c0[0] - nx * 1.5, 0, c0[1] - nz * 1.5], white, UP);
+    }
+  }
+}
+
+// ---------- painted ground texture ----------
+
+function paint(area, E, px, shadeTrees) {
+  const color = document.createElement('canvas');
+  color.width = color.height = px;
+  const mask = document.createElement('canvas');
+  mask.width = mask.height = px / 2;
+  const g = color.getContext('2d');
+  const m = mask.getContext('2d');
+  const s = px / (2 * E);
+  g.setTransform(s, 0, 0, s, E * s, E * s);
+  m.setTransform(s / 2, 0, 0, s / 2, (E * s) / 2, (E * s) / 2);
+  const r = rng(1867);
+
+  g.fillStyle = GROUND_COLORS.base;
+  g.fillRect(-E, -E, 2 * E, 2 * E);
+  m.fillStyle = '#000';
+  m.fillRect(-E, -E, 2 * E, 2 * E);
+
+  const pathOf = (ctx, a) => {
+    ctx.beginPath();
+    for (const f of [a.outer, ...(a.holes || [])]) {
+      ctx.moveTo(f[0], f[1]);
+      for (let i = 2; i < f.length; i += 2) ctx.lineTo(f[i], f[i + 1]);
+      ctx.closePath();
+    }
+  };
+
+  for (const a of area.areas) {
+    const kind = a.kind === 'paved' && PAVER_SURFACES.test(a.surface || '') ? 'pavers' : a.kind;
+    pathOf(g, a);
+    g.fillStyle = GROUND_COLORS[kind] || GROUND_COLORS.grass;
+    g.fill('evenodd');
+    pathOf(m, a);
+    m.fillStyle = MASK[kind] || '#000';
+    m.fill('evenodd');
+    if (kind === 'grass' || kind === 'pitch') stripes(g, a, kind === 'pitch' ? 5 : 3.2, 'rgba(235,240,190,.07)');
+    if (kind === 'farmland') stripes(g, a, 0.76, 'rgba(70,95,45,.35)', 0.3);
+    if (kind === 'pitch') fieldLines(g, a);
+    if (kind === 'water') {
+      g.strokeStyle = 'rgba(210,225,220,.5)';
+      g.lineWidth = 0.8;
+      g.stroke();
+    }
+  }
+
+  // Soft shade where walls meet the ground (cheap ambient occlusion), visible
+  // everywhere, not just inside the real-time shadow range.
+  g.save();
+  g.shadowColor = 'rgba(25,30,22,0.55)';
+  g.shadowBlur = 2.2 * s;
+  g.fillStyle = 'rgba(60,62,55,0.5)';
+  for (const b of area.buildings) {
+    if ((b.min || 0) > 0.5 || b.canopy) continue;
+    pathOf(g, b);
+    g.fill('evenodd');
+  }
+  g.restore();
+
+  // Shade under tree canopies, and mulch rings at the trunks.
+  for (const t of shadeTrees) {
+    const [x, z, , , cr] = t;
+    const grad = g.createRadialGradient(x, z, 0, x, z, cr * 1.05);
+    grad.addColorStop(0, 'rgba(30,40,20,0.28)');
+    grad.addColorStop(1, 'rgba(30,40,20,0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(x, z, cr * 1.05, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = 'rgba(96,74,52,0.75)';
+    g.beginPath();
+    g.ellipse(x, z, 0.9 + r() * 0.4, 0.8 + r() * 0.4, r() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  return { color, mask };
+}
+
+/** Alternating light bands across a polygon, along its longest edge (mowing stripes, crop rows). */
+function stripes(g, a, width, style, fill = 0.5) {
+  const ring = toPairs(a.outer);
+  let angle = 0, best = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const q = ring[(i + 1) % ring.length];
+    const len = Math.hypot(q[0] - ring[i][0], q[1] - ring[i][1]);
+    if (len > best) {
+      best = len;
+      angle = Math.atan2(q[1] - ring[i][1], q[0] - ring[i][0]);
+    }
+  }
+  const xs = ring.map((p) => p[0]);
+  const zs = ring.map((p) => p[1]);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
+  const R = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 2 + 2;
+  g.save();
+  g.clip('evenodd');
+  g.translate(cx, cz);
+  g.rotate(angle);
+  g.fillStyle = style;
+  for (let y = -R; y < R; y += width * 2) g.fillRect(-R, y, 2 * R, width * 2 * fill);
+  g.restore();
+}
+
+function fieldLines(g, a) {
+  g.save();
+  g.clip('evenodd');
+  g.strokeStyle = 'rgba(245,245,240,.85)';
+  g.lineWidth = 0.15;
+  g.stroke();
+  g.restore();
+}

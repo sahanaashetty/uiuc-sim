@@ -5,7 +5,7 @@
   "size": 1000,
   "spawn": { "lat": 40.1086, "lon": -88.2272, "lookAt": { "lat": 40.10603, "lon": -88.22721 } },
   "overrides": {
-    "Altgeld Hall": { "levels": 4, "note": "estimate; bell tower not modeled" },
+    "Altgeld Hall": { "levels": 4, "material": "stone", "note": "levels estimated; the chime tower comes from its OSM building:part" },
     "Illini Union Art Gallery": { "skip": true, "note": "tagged building=no inside the Union" }
   }
 }

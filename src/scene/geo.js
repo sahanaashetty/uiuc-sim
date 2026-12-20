@@ -1,0 +1,317 @@
+// Small geometry toolkit shared by the scene builders: a triangle accumulator
+// with explicit normals, UVs and vertex colours, plus 2D polygon helpers.
+// Coordinates: x east, y up, z south. Rings are arrays of [x, z].
+
+import * as THREE from 'three';
+
+export class GeoBuilder {
+  constructor() {
+    this.pos = [];
+    this.nrm = [];
+    this.uv = [];
+    this.col = [];
+  }
+
+  get triangles() {
+    return this.pos.length / 9;
+  }
+
+  /** One triangle with a flat normal. Winding is fixed so the face points along `n` when given. */
+  tri(a, b, c, color, n = null, ua = [0, 0], ub = [0, 0], uc = [0, 0]) {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-9) return;
+    nx /= len; ny /= len; nz /= len;
+    if (n && nx * n[0] + ny * n[1] + nz * n[2] < 0) {
+      [b, c] = [c, b];
+      [ub, uc] = [uc, ub];
+      nx = -nx; ny = -ny; nz = -nz;
+    }
+    this.pos.push(...a, ...b, ...c);
+    this.uv.push(...ua, ...ub, ...uc);
+    for (let i = 0; i < 3; i++) {
+      this.nrm.push(nx, ny, nz);
+      this.col.push(color.r, color.g, color.b);
+    }
+  }
+
+  /** One triangle with per-vertex normals (smooth shading); the caller sets the winding. */
+  triN(a, b, c, na, nb, nc, color, ua = [0, 0], ub = [0, 0], uc = [0, 0]) {
+    this.pos.push(...a, ...b, ...c);
+    this.nrm.push(...na, ...nb, ...nc);
+    this.uv.push(...ua, ...ub, ...uc);
+    for (let i = 0; i < 3; i++) this.col.push(color.r, color.g, color.b);
+  }
+
+  /**
+   * A tapered tube from a to b (3D points) with smooth normals, e.g. a trunk or
+   * branch. u wraps `uWraps` times around it; v advances 1 per `vLen` meters.
+   */
+  tube(a, b, r0, r1, sides, color, { uWraps = 1, vLen = 1, v0 = 0 } = {}) {
+    const ax = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const len = Math.hypot(...ax);
+    if (len < 1e-6) return;
+    ax[0] /= len; ax[1] /= len; ax[2] /= len;
+    const ref = Math.abs(ax[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const u = norm3(cross3(ax, ref));
+    const v = cross3(ax, u);
+    const slope = (r0 - r1) / len; // tilts normals outward on a taper
+    const dir = (t) => [u[0] * Math.cos(t) + v[0] * Math.sin(t), u[1] * Math.cos(t) + v[1] * Math.sin(t), u[2] * Math.cos(t) + v[2] * Math.sin(t)];
+    const v1 = v0 + len / vLen;
+    for (let i = 0; i < sides; i++) {
+      const t0 = (i / sides) * Math.PI * 2, t1 = ((i + 1) / sides) * Math.PI * 2;
+      const d0 = dir(t0), d1 = dir(t1);
+      const p00 = [a[0] + d0[0] * r0, a[1] + d0[1] * r0, a[2] + d0[2] * r0];
+      const p01 = [a[0] + d1[0] * r0, a[1] + d1[1] * r0, a[2] + d1[2] * r0];
+      const p10 = [b[0] + d0[0] * r1, b[1] + d0[1] * r1, b[2] + d0[2] * r1];
+      const p11 = [b[0] + d1[0] * r1, b[1] + d1[1] * r1, b[2] + d1[2] * r1];
+      const n0 = norm3([d0[0] + ax[0] * slope, d0[1] + ax[1] * slope, d0[2] + ax[2] * slope]);
+      const n1 = norm3([d1[0] + ax[0] * slope, d1[1] + ax[1] * slope, d1[2] + ax[2] * slope]);
+      const ua = (i / sides) * uWraps, ub = ((i + 1) / sides) * uWraps;
+      this.triN(p00, p01, p11, n0, n1, n1, color, [ua, v0], [ub, v0], [ub, v1]);
+      this.triN(p00, p11, p10, n0, n1, n0, color, [ua, v0], [ub, v1], [ua, v1]);
+    }
+  }
+
+  /** Quad a-b-c-d (in order around the edge) facing `n`. */
+  quad(a, b, c, d, color, n, uvs = null) {
+    const [ua, ub, uc, ud] = uvs || [[0, 0], [1, 0], [1, 1], [0, 1]];
+    this.tri(a, b, c, color, n, ua, ub, uc);
+    this.tri(a, c, d, color, n, ua, uc, ud);
+  }
+
+  /** A vertical wall from p to q (2D points) between heights y0 and y1, facing outward normal n2. */
+  wall(p, q, y0, y1, color, n2, u0 = 0, u1 = 1, v0 = 0, v1 = 1) {
+    const n = [n2[0], 0, n2[1]];
+    this.quad([p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [p[0], y1, p[1]], color, n, [
+      [u0, v0], [u1, v0], [u1, v1], [u0, v1],
+    ]);
+  }
+
+  /** A horizontal polygon (outer ring + holes) at height y, facing up (or down). */
+  cap(rings, y, color, up = true) {
+    const contour = rings[0].map(([x, z]) => new THREE.Vector2(x, z));
+    const holes = rings.slice(1).map((r) => r.map(([x, z]) => new THREE.Vector2(x, z)));
+    let faces;
+    try {
+      faces = THREE.ShapeUtils.triangulateShape(contour, holes);
+    } catch {
+      return;
+    }
+    const all = rings.flat();
+    const n = [0, up ? 1 : -1, 0];
+    for (const [a, b, c] of faces) {
+      const A = all[a], B = all[b], C = all[c];
+      this.tri([A[0], y, A[1]], [B[0], y, B[1]], [C[0], y, C[1]], color, n, [A[0], A[1]], [B[0], B[1]], [C[0], C[1]]);
+    }
+  }
+
+  /** An axis-aligned box rotated by `yaw` around (x, z); y is the bottom. Skips the bottom face. */
+  box(x, y, z, w, h, d, yaw, color, bottom = false) {
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const P = (lx, ly, lz) => [x + lx * c + lz * s, y + ly, z - lx * s + lz * c];
+    const hw = w / 2, hd = d / 2;
+    const v = [P(-hw, 0, -hd), P(hw, 0, -hd), P(hw, 0, hd), P(-hw, 0, hd), P(-hw, h, -hd), P(hw, h, -hd), P(hw, h, hd), P(-hw, h, hd)];
+    const dir = (lx, lz) => [lx * c + lz * s, 0, -lx * s + lz * c];
+    this.quad(v[4], v[5], v[6], v[7], color, [0, 1, 0]);
+    if (bottom) this.quad(v[0], v[1], v[2], v[3], color, [0, -1, 0]);
+    this.quad(v[3], v[2], v[6], v[7], color, dir(0, 1));
+    this.quad(v[1], v[0], v[4], v[5], color, dir(0, -1));
+    this.quad(v[2], v[1], v[5], v[6], color, dir(1, 0));
+    this.quad(v[0], v[3], v[7], v[4], color, dir(-1, 0));
+  }
+
+  /** A vertical cylinder (or cone when r1 differs) with `seg` sides. */
+  cylinder(x, y, z, r0, r1, h, seg, color, capTop = true) {
+    for (let i = 0; i < seg; i++) {
+      const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+      const am = (a0 + a1) / 2;
+      const n = [Math.cos(am), 0, Math.sin(am)];
+      this.quad(
+        [x + Math.cos(a0) * r0, y, z + Math.sin(a0) * r0],
+        [x + Math.cos(a1) * r0, y, z + Math.sin(a1) * r0],
+        [x + Math.cos(a1) * r1, y + h, z + Math.sin(a1) * r1],
+        [x + Math.cos(a0) * r1, y + h, z + Math.sin(a0) * r1],
+        color,
+        n,
+      );
+      if (capTop && r1 > 0)
+        this.tri([x, y + h, z], [x + Math.cos(a0) * r1, y + h, z + Math.sin(a0) * r1], [x + Math.cos(a1) * r1, y + h, z + Math.sin(a1) * r1], color, [0, 1, 0]);
+    }
+  }
+
+  /** A segment from a to b (3D points) as a thin square tube. */
+  beam(a, b, r, color) {
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const len = Math.hypot(...d);
+    if (len < 1e-6) return;
+    const dir = new THREE.Vector3(...d).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    const corners = [[-r, -r], [r, -r], [r, r], [-r, r]].map(([lx, lz]) => new THREE.Vector3(lx, 0, lz).applyQuaternion(q));
+    for (let i = 0; i < 4; i++) {
+      const c0 = corners[i], c1 = corners[(i + 1) % 4];
+      const n = c0.clone().add(c1).normalize();
+      this.quad(
+        [a[0] + c0.x, a[1] + c0.y, a[2] + c0.z],
+        [a[0] + c1.x, a[1] + c1.y, a[2] + c1.z],
+        [b[0] + c1.x, b[1] + c1.y, b[2] + c1.z],
+        [b[0] + c0.x, b[1] + c0.y, b[2] + c0.z],
+        color,
+        [n.x, n.y, n.z],
+      );
+    }
+  }
+
+  geometry() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.computeBoundingSphere();
+    return g;
+  }
+
+  mesh(material, { castShadow = true, receiveShadow = true, name = '' } = {}) {
+    if (!this.pos.length) return null;
+    const m = new THREE.Mesh(this.geometry(), material);
+    m.castShadow = castShadow;
+    m.receiveShadow = receiveShadow;
+    m.name = name;
+    return m;
+  }
+}
+
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm3 = (a) => {
+  const l = Math.hypot(a[0], a[1], a[2]) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+};
+
+// ---------- 2D polygon helpers ----------
+
+export const toPairs = (f) => {
+  const out = [];
+  for (let i = 0; i < f.length; i += 2) out.push([f[i], f[i + 1]]);
+  return out;
+};
+
+/** Shoelace sum (twice the signed area) in x/z. */
+export function signedArea(ring) {
+  let a = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [x0, z0] = ring[i];
+    const [x1, z1] = ring[(i + 1) % ring.length];
+    a += x0 * z1 - x1 * z0;
+  }
+  return a / 2;
+}
+
+export function centroid(ring) {
+  let x = 0, z = 0;
+  for (const p of ring) {
+    x += p[0];
+    z += p[1];
+  }
+  return [x / ring.length, z / ring.length];
+}
+
+export function pointInRing(x, z, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, zi] = ring[i];
+    const [xj, zj] = ring[j];
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Outward normals (pointing away from the building mass) for each edge i -> i+1.
+ * For holes (courtyards) "outward" points into the courtyard.
+ */
+export function edgeNormals(ring, isHole = false) {
+  const s = Math.sign(signedArea(ring)) * (isHole ? -1 : 1);
+  return ring.map((p, i) => {
+    const q = ring[(i + 1) % ring.length];
+    const dx = q[0] - p[0], dz = q[1] - p[1];
+    const len = Math.hypot(dx, dz) || 1;
+    return [(s * -dz) / len, (s * dx) / len];
+  });
+}
+
+/**
+ * Moves every edge of a ring outward (d > 0) or inward (d < 0) along its normal.
+ * Returns null when the result folds over itself (edge flips or crossings).
+ */
+export function offsetRing(ring, d, isHole = false) {
+  const n = ring.length;
+  const normals = edgeNormals(ring, isHole);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const n1 = normals[(i + n - 1) % n];
+    const n2 = normals[i];
+    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    if (k < 0.15) return null; // spike: miter would shoot off
+    out.push([ring[i][0] + (d * (n1[0] + n2[0])) / k, ring[i][1] + (d * (n1[1] + n2[1])) / k]);
+  }
+  // Every edge must keep its direction...
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ex = ring[j][0] - ring[i][0], ez = ring[j][1] - ring[i][1];
+    const fx = out[j][0] - out[i][0], fz = out[j][1] - out[i][1];
+    if (ex * fx + ez * fz <= 0.01 * (ex * ex + ez * ez)) return null;
+  }
+  // ...and no two edges may cross.
+  if (n <= 160) {
+    for (let i = 0; i < n; i++)
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        if (segmentsCross(out[i], out[(i + 1) % n], out[j], out[(j + 1) % n])) return null;
+      }
+  }
+  return out;
+}
+
+function segmentsCross(a, b, c, d) {
+  const o = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const d1 = o(c, d, a), d2 = o(c, d, b), d3 = o(a, b, c), d4 = o(a, b, d);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+/** The deepest valid inward offset (binary search), up to maxD. */
+export function maxInset(ring, maxD) {
+  let lo = 0, hi = maxD, best = null;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    const r = offsetRing(ring, -mid);
+    if (r) {
+      lo = mid;
+      best = r;
+    } else hi = mid;
+  }
+  return { d: lo, ring: best };
+}
+
+/** Deterministic PRNG (mulberry32) for repeatable per-feature variation. */
+export function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}

@@ -17,17 +17,29 @@ export function bboxAround(lat, lon, size = 1000) {
 /** The Overpass QL query for everything the scene draws inside a bbox. */
 export function overpassQuery([s, w, n, e]) {
   const b = [s, w, n, e].map((v) => v.toFixed(6)).join(',');
-  return `[out:json][timeout:60];
+  return `[out:json][timeout:90];
 (
   way["building"](${b});
   relation["building"]["type"="multipolygon"](${b});
+  way["building:part"](${b});
+  relation["building:part"]["type"="multipolygon"](${b});
   way["highway"](${b});
   way["leisure"](${b});
   relation["leisure"]["type"="multipolygon"](${b});
   way["landuse"](${b});
   relation["landuse"]["type"="multipolygon"](${b});
   way["natural"](${b});
-  relation["natural"="water"](${b});
+  relation["natural"]["type"="multipolygon"](${b});
+  way["amenity"="parking"](${b});
+  way["barrier"~"^(hedge|wall|fence|retaining_wall)$"](${b});
+  node["natural"="tree"](${b});
+  node["entrance"](${b});
+  node["amenity"~"^(bench|waste_basket|bicycle_parking|drinking_water|post_box|vending_machine)$"](${b});
+  node["highway"~"^(street_lamp|bus_stop|traffic_signals|crossing)$"](${b});
+  node["leisure"="picnic_table"](${b});
+  node["emergency"="fire_hydrant"](${b});
+  node["barrier"="bollard"](${b});
+  node["man_made"="flagpole"](${b});
 );
 out geom;`;
 }
@@ -56,41 +68,75 @@ export function parseLength(v) {
   return num;
 }
 
+// Typical floor counts when OSM has no height data, by building type.
+const LEVELS_BY_TYPE = {
+  house: 2, detached: 2, semidetached_house: 2, terrace: 2, bungalow: 1, residential: 2,
+  garage: 1, garages: 1, shed: 1, hut: 1, kiosk: 1, carport: 1, roof: 1, toilets: 1, service: 1,
+  greenhouse: 1, transformer_tower: 1, commercial: 2, retail: 2, supermarket: 1, industrial: 2,
+  warehouse: 2, apartments: 4, dormitory: 4, hotel: 5, office: 4, university: 4, college: 4,
+  school: 3, hospital: 5, public: 3, civic: 3, government: 3, church: 3, chapel: 2, parking: 3,
+};
+
 /**
  * Building height chain from the PRD: height tag, then levels (+ roof levels),
- * then the default. `override` (preloaded places only) wins over everything.
+ * then a default (3 levels, or a typical count for the building type).
+ * `override` (preloaded places only) wins over everything.
  */
 export function buildingHeights(tags, override) {
   const o = override || {};
+  const type = tags.building && tags.building !== 'yes' ? tags.building : tags['building:part'];
   let h = parseLength(o.height ?? tags.height);
   let source = 'height';
+  const levels = parseFloat(o.levels ?? tags['building:levels']);
+  const roofLevels = parseFloat(tags['roof:levels']) || 0;
   if (!(h > 0)) {
-    const levels = parseFloat(o.levels ?? tags['building:levels']);
-    const roof = parseFloat(tags['roof:levels']) || 0;
     if (levels > 0) {
-      h = (levels + roof) * LEVEL_HEIGHT;
+      h = (levels + roofLevels) * LEVEL_HEIGHT;
       source = 'levels';
     } else {
-      h = DEFAULT_LEVELS * LEVEL_HEIGHT;
+      h = (LEVELS_BY_TYPE[type] ?? DEFAULT_LEVELS) * LEVEL_HEIGHT;
       source = 'default';
     }
   }
   let min = parseLength(tags.min_height);
-  if (!(min >= 0)) {
-    const minLevel = parseFloat(tags['building:min_level']);
-    min = minLevel > 0 ? minLevel * LEVEL_HEIGHT : 0;
-  }
+  const minLevel = parseFloat(tags['building:min_level']) || 0;
+  if (!(min >= 0)) min = minLevel > 0 ? minLevel * LEVEL_HEIGHT : 0;
   // A "roof" building is a canopy: a thin slab you can walk under.
-  const canopy = tags.building === 'roof' || tags.building === 'carport';
+  const canopy = tags.building === 'roof' || tags.building === 'carport' || tags['building:part'] === 'roof';
   if (canopy && min === 0) min = Math.max(0, h - 1);
   if (min >= h) min = Math.max(0, h - 1);
-  return { h, min, canopy, source };
+  // Floors of windows on the walls (above min_level, excluding roof levels).
+  const floors = levels > 0 ? Math.max(1, Math.round(levels - minLevel)) : 0;
+  return { h, min, canopy, source, floors };
+}
+
+// OSM colour names that show up on buildings and roofs.
+const COLOUR_NAMES = {
+  white: '#f2efe8', black: '#2b2b2b', gray: '#8a8a88', grey: '#8a8a88', lightgray: '#bdbcb7',
+  lightgrey: '#bdbcb7', darkgray: '#555555', darkgrey: '#555555', silver: '#b8b8b8', red: '#9c3b2e',
+  darkred: '#6e2a22', brown: '#7a5a45', maroon: '#6b2f27', beige: '#d8c9a8', tan: '#c8ad84',
+  yellow: '#d9c46b', orange: '#c9773a', green: '#5d7d4f', darkgreen: '#3e5a3a', teal: '#3f7f78',
+  blue: '#4b6a8c', navy: '#2c3e5c', cream: '#ece2c6', sandybrown: '#c99a64', copper: '#5f9a88',
+};
+
+/** Normalizes an OSM colour tag to "#rrggbb", or null. */
+export function parseColour(v) {
+  if (!v) return null;
+  const s = String(v).trim().toLowerCase().replace(/[\s_-]/g, '');
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  return COLOUR_NAMES[s] || null;
 }
 
 const AREA_KINDS = [
-  [(t) => t.natural === 'water' || t.leisure === 'swimming_pool' || t.water, 'water'],
+  [(t) => t.natural === 'water' || t.leisure === 'swimming_pool' || t.water || t.landuse === 'reservoir' || t.landuse === 'basin', 'water'],
+  [(t) => t.amenity === 'parking' && !['underground', 'multi-storey', 'rooftop'].includes(t.parking), 'parking'],
   [(t) => t.leisure === 'pitch' || t.leisure === 'track', 'pitch'],
-  [(t) => ['scrub', 'shrubbery', 'wood', 'heath'].includes(t.natural) || t.landuse === 'forest' || t.landuse === 'flowerbed', 'shrub'],
+  [(t) => t.natural === 'wood' || t.landuse === 'forest', 'wood'],
+  [(t) => ['scrub', 'shrubbery', 'heath'].includes(t.natural) || t.landuse === 'flowerbed', 'shrub'],
+  [(t) => ['farmland', 'farmyard', 'allotments', 'orchard', 'vineyard', 'plant_nursery'].includes(t.landuse), 'farmland'],
+  [(t) => ['sand', 'beach'].includes(t.natural) || t.leisure === 'playground' && t.surface === 'sand', 'sand'],
+  [(t) => ['construction', 'brownfield', 'landfill'].includes(t.landuse), 'dirt'],
   [
     (t) =>
       ['grass', 'meadow', 'recreation_ground', 'village_green', 'cemetery'].includes(t.landuse) ||
@@ -98,7 +144,7 @@ const AREA_KINDS = [
       t.natural === 'grassland',
     'grass',
   ],
-  [(t) => t.highway === 'pedestrian' || (t.highway && t.area === 'yes'), 'paved'],
+  [(t) => t.highway === 'pedestrian' || (t.highway && t.area === 'yes') || t.place === 'square', 'paved'],
 ];
 
 /** Ground area kind for a closed way/relation, or null if it isn't drawn. */
@@ -114,6 +160,16 @@ const ROAD_WIDTH = {
 const PATH_WIDTH = { footway: 2.4, pedestrian: 4, path: 1.8, cycleway: 2, steps: 2.4, track: 3, bridleway: 2 };
 const SKIP_HIGHWAY = new Set(['corridor', 'elevator', 'platform', 'construction', 'proposed', 'raceway', 'bus_stop']);
 
+/** Crosswalk paint for a crossing: 'zebra', 'lines', or null for unmarked. */
+export function crossingStyle(tags) {
+  const m = tags['crossing:markings'];
+  const c = tags.crossing;
+  if (m === 'no' || c === 'unmarked' || c === 'no') return null;
+  if (m === 'lines' || m === 'dashes' || m === 'surface') return 'lines';
+  if (m || ['zebra', 'marked', 'uncontrolled', 'traffic_signals'].includes(c)) return 'zebra';
+  return null;
+}
+
 /** Line kind + width for a highway way, or null to skip it. */
 export function lineKind(tags) {
   const hw = tags.highway;
@@ -127,11 +183,82 @@ export function lineKind(tags) {
     return { kind: base === 'service' ? 'service' : 'road', w };
   }
   if (PATH_WIDTH[base] != null) {
+    if (tags.footway === 'crossing' || tags.cycleway === 'crossing' || tags.path === 'crossing') {
+      return { kind: 'crossing', w: 3, style: crossingStyle(tags) };
+    }
     const kind = base === 'cycleway' ? 'cycle' : base === 'steps' ? 'steps' : 'path';
-    return { kind, w: PATH_WIDTH[base] };
+    return { kind, w: parseLength(tags.width) > 0 ? Math.min(parseLength(tags.width), 8) : PATH_WIDTH[base] };
   }
   return null;
 }
+
+// ---------- trees ----------
+
+// Tree shapes, indexed by the form number stored in the area data.
+export const TREE_FORMS = ['oval', 'spreading', 'vase', 'columnar', 'small', 'conical'];
+// Typical height (m) and crown radius as a fraction of height, per form.
+const FORM_HEIGHT = [13, 14, 18, 12, 6.5, 11];
+const FORM_CROWN = [0.36, 0.5, 0.42, 0.22, 0.45, 0.3];
+// Leaf colour group: 0 maple, 1 oak (deep), 2 bright, 3 elm, 4 conifer, 5 ornamental.
+const GENUS = {
+  Acer: [0, 0], Quercus: [1, 1], Ginkgo: [3, 2], Ulmus: [2, 3], Celtis: [1, 3], Fraxinus: [0, 1],
+  Carpinus: [4, 0], Pyrus: [0, 5], Liriodendron: [0, 2], Liquidambar: [0, 1], Ostrya: [4, 0], Tilia: [0, 0],
+  Corylus: [4, 5], Robinia: [0, 2], Gleditsia: [1, 2], Gymnocladus: [1, 1], Catalpa: [1, 2], Fagus: [0, 1],
+  Juglans: [1, 1], Malus: [4, 5], Crataegus: [4, 5], Cercis: [4, 5], Cornus: [4, 5], Magnolia: [4, 0],
+  Platanus: [1, 2], Betula: [3, 2], Populus: [3, 2], Salix: [1, 2], Prunus: [4, 5], Syringa: [4, 5],
+  Amelanchier: [4, 5], Zelkova: [2, 3], Aesculus: [0, 1], Nyssa: [0, 1], Cladrastis: [1, 2], Koelreuteria: [4, 2],
+  Pinus: [5, 4], Picea: [5, 4], Abies: [5, 4], Tsuga: [5, 4], Thuja: [5, 4], Juniperus: [5, 4],
+  Taxus: [4, 4], Pseudotsuga: [5, 4], Taxodium: [5, 2], Metasequoia: [5, 2], Larix: [5, 2],
+};
+
+/** Deterministic pseudo-random number in [0, 1) from an integer seed. */
+export function seeded(n) {
+  let t = (n ^ 0x9e3779b9) >>> 0;
+  t = Math.imul(t ^ (t >>> 16), 0x85ebca6b);
+  t = Math.imul(t ^ (t >>> 13), 0xc2b2ae35);
+  return ((t ^ (t >>> 16)) >>> 0) / 4294967296;
+}
+
+/** Shape, size and colour for a natural=tree node, or null for stumps and empty planting sites. */
+export function treeFromTags(tags, id) {
+  const label = `${tags.species || ''} ${tags.description || ''} ${tags.denotation || ''}`.toLowerCase();
+  if (/vacant|stump|dead|removed|planting site/.test(label)) return null;
+  const genus = (tags.genus || tags.species || '').split(/\s+/)[0];
+  const r1 = seeded(id);
+  const r2 = seeded(id * 7 + 3);
+  let [form, tint] = GENUS[genus] || [];
+  if (form == null) {
+    if (tags.leaf_type === 'needleleaved') [form, tint] = [5, 4];
+    else [form, tint] = [r1 < 0.6 ? 0 : r1 < 0.85 ? 1 : 4, Math.floor(r2 * 4) % 4];
+  }
+  let h = parseLength(tags.height);
+  if (!(h > 1 && h < 60)) h = FORM_HEIGHT[form] * (0.8 + 0.4 * r2);
+  let r = parseLength(tags.diameter_crown) / 2;
+  if (!(r > 0.5 && r < 25)) r = h * FORM_CROWN[form] * (0.9 + 0.2 * r1);
+  return { form, h: Math.round(h * 10) / 10, r: Math.round(r * 10) / 10, tint };
+}
+
+// ---------- street furniture ----------
+
+/** Prop kind for a point feature, or null. Kinds are drawn by src/scene/props.js. */
+export function propKind(tags) {
+  if (tags.amenity === 'bench' || (tags.leisure === 'picnic_table' && tags.bench === 'yes')) return 'bench';
+  if (tags.leisure === 'picnic_table') return 'table';
+  if (tags.amenity === 'waste_basket') return 'bin';
+  if (tags.amenity === 'bicycle_parking') return 'bike';
+  if (tags.highway === 'street_lamp') return 'lamp';
+  if (tags.highway === 'bus_stop') return 'bus';
+  if (tags.highway === 'traffic_signals') return 'signal';
+  if (tags.emergency === 'fire_hydrant') return 'hydrant';
+  if (tags.barrier === 'bollard') return 'bollard';
+  if (tags.amenity === 'post_box') return 'postbox';
+  if (tags.man_made === 'flagpole') return 'flag';
+  if (tags.amenity === 'drinking_water') return 'fountain';
+  if (tags.amenity === 'vending_machine') return 'vending';
+  return null;
+}
+
+const BARRIER_HEIGHT = { hedge: 1.3, wall: 1.0, fence: 1.2, retaining_wall: 0.8 };
 
 // ---------- geometry helpers ----------
 
@@ -251,9 +378,14 @@ const flat = (ring) => {
 
 // ---------- main pipeline ----------
 
+export const PROP_KINDS = ['bench', 'table', 'bin', 'bike', 'lamp', 'bus', 'signal', 'hydrant', 'bollard', 'postbox', 'flag', 'fountain', 'vending'];
+// Props that turn to face the nearest path or road, and which lines count.
+const FACE_PATH = new Set(['bench', 'table', 'bin', 'bike', 'fountain', 'vending', 'postbox']);
+const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
+
 /**
  * @param {object} raw     Overpass JSON ({ elements: [...] }) fetched with `out geom`
- * @param {object} opts    { center: {lat, lon}, name, size, overrides: { [osmId or name]: {levels|height|skip} } }
+ * @param {object} opts    { center: {lat, lon}, name, size, overrides: { [osm id or name]: {levels|height|material|skip} } }
  * @returns {object} area  compact projected data, see README "Area data format"
  */
 export function processOverpass(raw, opts) {
@@ -261,11 +393,19 @@ export function processOverpass(raw, opts) {
   const proj = makeProjection(center.lat, center.lon);
   const toPts = (geom) => (geom || []).filter(Boolean).map((g) => proj.toLocal(g.lat, g.lon));
   const limit = size * 0.75; // keep features that reach within this distance of the center
-  const near = (ring) => ring.some(([x, z]) => Math.abs(x) < limit && Math.abs(z) < limit);
+  const nearPt = ([x, z]) => Math.abs(x) < limit && Math.abs(z) < limit;
+  const near = (ring) => ring.some(nearPt);
+  const r1 = (v) => Math.round(v * 10) / 10;
 
   const buildings = [];
+  const parts = [];
   const areas = [];
   const lines = [];
+  const trees = [];
+  const barriers = [];
+  const rawProps = [];
+  const entrances = [];
+  const crossingNodes = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
   /** Yields {outer, holes} polygons for a closed way or a multipolygon relation. */
@@ -297,28 +437,89 @@ export function processOverpass(raw, opts) {
     return { outer, holes };
   }
 
+  function addBuilding(el, tags, isPart) {
+    if (tags.location === 'underground' || parseInt(tags.layer, 10) < 0) return;
+    const override = overrides[`${el.type}/${el.id}`] || (tags.name && overrides[tags.name]);
+    if (override && override.skip) return;
+    const { h, min, canopy, source, floors } = buildingHeights(tags, override);
+    for (const poly of polygonsOf(el)) {
+      if (!near(poly.outer)) continue;
+      const s = simplifyPoly(poly, 0.25, isPart ? 1 : 4); // drop slivers under 4 m²
+      if (!s) { stats.dropped++; continue; }
+      const b = { id: `${el.type}/${el.id}`, h: r1(h), outer: flat(s.outer) };
+      if (min > 0) b.min = r1(min);
+      if (canopy) b.canopy = 1;
+      if (s.holes.length) b.holes = s.holes.map(flat);
+      const label = tags.name || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
+      if (label) b.name = label;
+      if (!isPart && tags.building !== 'yes') b.use = tags.building;
+      const mat = override?.material || tags['building:material'] || tags['building:facade:material'];
+      if (mat) b.mat = mat;
+      const col = parseColour(tags['building:colour'] || tags['building:facade:colour']);
+      if (col) b.col = col;
+      const roof = tags['roof:shape'];
+      if (roof && roof !== 'flat') b.roof = roof;
+      const roofCol = parseColour(tags['roof:colour']);
+      if (roofCol) b.roofCol = roofCol;
+      if (tags['roof:material']) b.roofMat = tags['roof:material'];
+      const roofH = parseLength(tags['roof:height']) || (parseFloat(tags['roof:levels']) > 0 ? parseFloat(tags['roof:levels']) * LEVEL_HEIGHT : NaN);
+      if (roofH > 0) b.roofH = r1(roofH);
+      if (floors) b.floors = floors;
+      if (source === 'height') b.hTag = 1; // the height tag includes the roof
+      if (isPart) {
+        parts.push(b);
+        continue;
+      }
+      buildings.push(b);
+      stats.buildings++;
+      if (tags.name) stats.named++;
+      stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
+    }
+  }
+
   for (const el of raw.elements || []) {
     const tags = el.tags || {};
 
+    if (el.type === 'node') {
+      if (el.lat == null) continue;
+      const p = proj.toLocal(el.lat, el.lon);
+      if (!nearPt(p)) continue;
+      if (tags.natural === 'tree') {
+        const t = treeFromTags(tags, el.id);
+        if (t) trees.push([r1(p[0]), r1(p[1]), t.form, t.h, t.r, t.tint]);
+        continue;
+      }
+      if (tags.entrance && tags.entrance !== 'no') entrances.push({ x: p[0], z: p[1], main: tags.entrance === 'main' });
+      if (tags.highway === 'crossing') crossingNodes.push({ x: p[0], z: p[1], style: crossingStyle(tags) });
+      const kind = propKind(tags);
+      if (kind) rawProps.push({ x: p[0], z: p[1], kind, shelter: tags.shelter === 'yes', capacity: parseInt(tags.capacity, 10) || 0 });
+      continue;
+    }
+
     if (tags.building && tags.building !== 'no') {
-      if (tags.location === 'underground' || parseInt(tags.layer, 10) < 0) continue;
-      const override = overrides[`${el.type}/${el.id}`] || (tags.name && overrides[tags.name]);
-      if (override && override.skip) continue;
-      const { h, min, canopy, source } = buildingHeights(tags, override);
-      for (const poly of polygonsOf(el)) {
-        if (!near(poly.outer)) continue;
-        const s = simplifyPoly(poly, 0.25, 4); // drop slivers under 4 m²
-        if (!s) { stats.dropped++; continue; }
-        const b = { id: `${el.type}/${el.id}`, h: Math.round(h * 10) / 10, outer: flat(s.outer) };
-        if (min > 0) b.min = Math.round(min * 10) / 10;
-        if (canopy) b.canopy = 1;
-        if (s.holes.length) b.holes = s.holes.map(flat);
-        const label = tags.name || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
-        if (label) b.name = label;
-        buildings.push(b);
-        stats.buildings++;
-        if (tags.name) stats.named++;
-        stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
+      addBuilding(el, tags, false);
+      continue;
+    }
+    if (tags['building:part'] && tags['building:part'] !== 'no') {
+      addBuilding(el, tags, true);
+      continue;
+    }
+
+    if (el.type === 'way' && BARRIER_HEIGHT[tags.barrier]) {
+      const pts = toPts(el.geometry);
+      if (pts.length >= 2 && near(pts)) {
+        const h = parseLength(tags.height);
+        barriers.push({ kind: tags.barrier, h: r1(h > 0.2 && h < 6 ? h : BARRIER_HEIGHT[tags.barrier]), pts: flat(simplifyLine(pts, 0.3)) });
+      }
+      continue;
+    }
+
+    if (el.type === 'way' && tags.natural === 'tree_row') {
+      const pts = toPts(el.geometry);
+      if (pts.length >= 2 && near(pts)) for (const [x, z] of resample(pts, 7)) {
+        if (!nearPt([x, z])) continue;
+        const t = treeFromTags(tags, Math.round(x * 31 + z * 17));
+        trees.push([r1(x), r1(z), t.form, t.h, t.r, t.tint]);
       }
       continue;
     }
@@ -331,7 +532,9 @@ export function processOverpass(raw, opts) {
         if (!s) continue;
         const a = { kind: ak, outer: flat(s.outer) };
         if (s.holes.length) a.holes = s.holes.map(flat);
+        if (tags.surface) a.surface = tags.surface;
         areas.push(a);
+        if (ak === 'wood') scatterTrees(s, trees, nearPt, r1);
       }
       continue;
     }
@@ -339,25 +542,47 @@ export function processOverpass(raw, opts) {
     if (el.type === 'way' && tags.highway) {
       const lk = lineKind(tags);
       if (!lk) continue;
+      if (lk.kind === 'crossing' && !lk.style) continue; // unmarked crossing: plain road surface
       const pts = toPts(el.geometry);
       if (pts.length < 2 || !near(pts)) continue;
-      lines.push({ kind: lk.kind, w: lk.w, pts: flat(simplifyLine(pts, 0.4)) });
+      const line = { kind: lk.kind, w: r1(lk.w), pts: flat(simplifyLine(pts, 0.4)) };
+      if (lk.style) line.style = lk.style;
+      if (lk.kind === 'road' || lk.kind === 'service') {
+        line.cls = tags.highway.replace(/_link$/, '');
+        if (tags.oneway === 'yes' || tags.oneway === '1' || tags.junction === 'roundabout') line.oneway = 1;
+        const lanes = parseInt(tags.lanes, 10);
+        if (lanes > 0) line.lanes = lanes;
+      }
+      if (tags.surface) line.surface = tags.surface;
+      if (tags.bridge && tags.bridge !== 'no') line.bridge = 1;
+      lines.push(line);
     }
   }
 
+  linkParts(buildings, parts);
+  const doors = placeDoors(entrances, buildings, r1);
+  addNodeCrossings(crossingNodes, lines, r1);
+  const props = orientProps(rawProps, lines, r1);
+
   // Draw big areas first so small ones (flowerbeds inside a park) sit on top.
   areas.sort((a, b) => Math.abs(polyAreaFlat(b.outer)) - Math.abs(polyAreaFlat(a.outer)));
+  Object.assign(stats, { parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: barriers.length });
 
   return {
-    version: 1,
+    version: 2,
     name,
     center,
     size,
     attribution: '© OpenStreetMap contributors',
     fetched: raw.osm3s?.timestamp_osm_base || null,
     buildings,
+    parts,
     areas,
     lines,
+    trees,
+    props,
+    doors,
+    barriers,
     stats,
   };
 }
@@ -367,4 +592,171 @@ function polyAreaFlat(f) {
   const n = f.length / 2;
   for (let i = 0, j = n - 1; i < n; j = i++) a += (f[j * 2] - f[i * 2]) * (f[j * 2 + 1] + f[i * 2 + 1]);
   return a / 2;
+}
+
+const pairs = (f) => {
+  const out = [];
+  for (let i = 0; i < f.length; i += 2) out.push([f[i], f[i + 1]]);
+  return out;
+};
+
+/** Points every `step` meters along a polyline. */
+function resample(pts, step) {
+  const out = [pts[0]];
+  let carry = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az] = pts[i - 1];
+    const [bx, bz] = pts[i];
+    const len = Math.hypot(bx - ax, bz - az);
+    let d = step - carry;
+    while (d <= len) {
+      out.push([ax + ((bx - ax) * d) / len, az + ((bz - az) * d) / len]);
+      d += step;
+    }
+    carry = len - (d - step);
+  }
+  return out;
+}
+
+/** Fills a wood/forest polygon with jittered trees about 7 m apart (capped). */
+function scatterTrees(poly, trees, nearPt, r1) {
+  const xs = poly.outer.map((p) => p[0]);
+  const zs = poly.outer.map((p) => p[1]);
+  const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
+  const step = 7;
+  let budget = 4000;
+  for (let x = x0; x < x1 && budget > 0; x += step)
+    for (let z = z0; z < z1 && budget > 0; z += step) {
+      const seed = Math.round(x * 13 + z * 7);
+      const px = x + (seeded(seed) - 0.5) * step * 0.8;
+      const pz = z + (seeded(seed + 1) - 0.5) * step * 0.8;
+      if (!nearPt([px, pz]) || !pointInRing(px, pz, poly.outer) || poly.holes.some((h) => pointInRing(px, pz, h))) continue;
+      const conifer = seeded(seed + 2) < 0.25;
+      const t = treeFromTags(conifer ? { leaf_type: 'needleleaved' } : {}, seed);
+      trees.push([r1(px), r1(pz), t.form, t.h, t.r, t.tint]);
+      budget--;
+    }
+}
+
+/**
+ * Simple 3D Buildings: matches each building:part to the outline that contains it
+ * and inherits missing tags. If parts cover most of an outline, the outline is
+ * hidden (it still blocks walking and carries the name). Otherwise parts that
+ * don't rise above the outline are dropped, except for their raised roofs.
+ */
+function linkParts(buildings, parts) {
+  const coverage = new Map();
+  const keep = [];
+  for (const p of parts) {
+    const ring = pairs(p.outer);
+    const [cx, cz] = ring.reduce((s, q) => [s[0] + q[0] / ring.length, s[1] + q[1] / ring.length], [0, 0]);
+    const parent = buildings.find((b) => pointInRing(cx, cz, pairs(b.outer)) && !(b.holes || []).some((h) => pointInRing(cx, cz, pairs(h))));
+    if (parent) {
+      // A dome tagged building:material=copper means a copper roof, not copper walls.
+      if (/dome|onion/.test(p.roof || '') && /copper|metal/.test(p.mat || '')) {
+        p.roofMat = p.roofMat || p.mat;
+        delete p.mat;
+      }
+      for (const k of ['use', 'mat', 'col']) if (p[k] == null && parent[k] != null) p[k] = parent[k];
+      coverage.set(parent, (coverage.get(parent) || 0) + Math.abs(polyAreaFlat(p.outer)));
+      p.parent = parent;
+    }
+    keep.push(p);
+  }
+  for (const [b, covered] of coverage) if (covered >= 0.8 * Math.abs(polyAreaFlat(b.outer))) b.hasParts = 1;
+  parts.length = 0;
+  for (const p of keep) {
+    const parent = p.parent;
+    delete p.parent;
+    if (parent && !parent.hasParts && p.h <= parent.h + 0.5) {
+      if (!p.roof) continue; // hidden inside the visible outline
+      p.roofOnly = 1; // e.g. a dome sitting on the outline's roof
+      p.min = parent.h;
+      if (p.h < parent.h) p.h = parent.h;
+    } else if (parent && !parent.hasParts) {
+      p.over = 1; // drawn just outside the outline's walls so they don't flicker
+    }
+    parts.push(p);
+  }
+}
+
+/** Snaps entrance nodes onto the nearest building wall; returns [x, z, nx, nz, main] with an outward normal. */
+function placeDoors(entrances, buildings, r1) {
+  const doors = [];
+  for (const e of entrances) {
+    let best = null;
+    for (const b of buildings) {
+      if ((b.min || 0) > 0.5 || b.canopy) continue;
+      const rings = [b.outer, ...(b.holes || [])];
+      rings.forEach((f, ri) => {
+        const n = f.length / 2;
+        const sign = Math.sign(polyAreaFlat(f)) * (ri === 0 ? 1 : -1);
+        for (let i = 0; i < n; i++) {
+          const j = (i + 1) % n;
+          const ax = f[i * 2], az = f[i * 2 + 1], bx = f[j * 2], bz = f[j * 2 + 1];
+          const dx = bx - ax, dz = bz - az;
+          const len = Math.hypot(dx, dz);
+          if (len < 1) continue;
+          const t = Math.max(0, Math.min(1, ((e.x - ax) * dx + (e.z - az) * dz) / (len * len)));
+          const px = ax + t * dx, pz = az + t * dz;
+          const d = Math.hypot(e.x - px, e.z - pz);
+          // Keep the door clear of corners.
+          const edgeT = Math.max(1.4 / len, Math.min(1 - 1.4 / len, t));
+          if (d < 1 && (!best || d < best.d) && len > 2.8)
+            best = { d, x: ax + edgeT * dx, z: az + edgeT * dz, nx: (sign * -dz) / len, nz: (sign * dx) / len };
+        }
+      });
+    }
+    if (best) doors.push([r1(best.x), r1(best.z), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, e.main ? 1 : 0]);
+  }
+  return doors;
+}
+
+/** Nearest point on any matching line within maxD: { x, z, dx, dz, line, d } or null. */
+function nearestLine(x, z, lines, test, maxD) {
+  let best = null;
+  for (const l of lines) {
+    if (!test(l)) continue;
+    const f = l.pts;
+    for (let i = 0; i + 3 < f.length; i += 2) {
+      const ax = f[i], az = f[i + 1], bx = f[i + 2], bz = f[i + 3];
+      const dx = bx - ax, dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      if (len2 < 1e-6) continue;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+      const px = ax + t * dx, pz = az + t * dz;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < maxD && (!best || d < best.d)) best = { x: px, z: pz, dx, dz, line: l, d };
+    }
+  }
+  return best;
+}
+
+/** Crossing nodes without a mapped crossing way get paint across the nearest road. */
+function addNodeCrossings(nodes, lines, r1) {
+  const isRoad = (l) => l.kind === 'road' || l.kind === 'service';
+  for (const c of nodes) {
+    if (!c.style) continue;
+    if (nearestLine(c.x, c.z, lines, (l) => l.kind === 'crossing', 4)) continue;
+    const road = nearestLine(c.x, c.z, lines, isRoad, 6);
+    if (!road) continue;
+    const len = Math.hypot(road.dx, road.dz);
+    const nx = -road.dz / len, nz = road.dx / len;
+    const half = road.line.w / 2 + 0.3;
+    lines.push({ kind: 'crossing', w: 3, style: c.style, pts: [r1(c.x - nx * half), r1(c.z - nz * half), r1(c.x + nx * half), r1(c.z + nz * half)] });
+  }
+}
+
+/** Turns benches toward the nearest path, bus stops toward the road, etc. Returns [x, z, kind, yaw, extra]. */
+function orientProps(raw, lines, r1) {
+  const anyLine = () => true;
+  const isRoad = (l) => l.kind === 'road' || l.kind === 'service';
+  return raw.map((p) => {
+    let yaw = 0;
+    const test = FACE_ROAD.has(p.kind) ? isRoad : FACE_PATH.has(p.kind) ? anyLine : null;
+    const hit = test && nearestLine(p.x, p.z, lines, test, 15);
+    if (hit && hit.d > 0.05) yaw = Math.atan2(hit.x - p.x, hit.z - p.z);
+    const extra = p.kind === 'bus' ? (p.shelter ? 1 : 0) : p.kind === 'bike' ? Math.min(20, p.capacity || 6) : 0;
+    return [r1(p.x), r1(p.z), PROP_KINDS.indexOf(p.kind), Math.round(yaw * 100) / 100, extra];
+  });
 }
