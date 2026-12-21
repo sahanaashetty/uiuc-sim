@@ -3,10 +3,13 @@
 // fog, so distant ground melts into it. The sun casts real shadows in a square
 // around the player; the shadow map is only re-rendered when the player has
 // moved some distance (or the scene changed), so it costs almost nothing per frame.
+// Weather (weather.js) greys the sky and clouds, dims the sun and its shadows,
+// thickens the fog, and flashes lightning in a storm, on top of the render style.
 
 import * as THREE from 'three';
 import { makeNoiseTexture } from './textures.js';
 import { styleUniforms } from './styles.js';
+import { CLEAR, overcastOf, fogDensityFor } from './weather.js';
 
 /** Direction toward the sun: afternoon light from the southwest, 45 degrees up. */
 export const SUN_DIR = new THREE.Vector3(-0.6, 0.78, 0.5).normalize();
@@ -54,6 +57,18 @@ const LOOKS = {
   },
 };
 
+// Sky under cloud for each kind of weather: zenith, horizon and the sky light's colour, by day and by night.
+const GREY = {
+  cloud: { day: ['#7f8b97', '#bcc3ca', '#c9d0d8'], night: ['#0d1118', '#1e252f', '#3b4558'] },
+  rain: { day: ['#5f6873', '#97a0a9', '#aab2bc'], night: ['#090c12', '#161b23', '#2e3646'] },
+  storm: { day: ['#3c434d', '#6f7781', '#8a929c'], night: ['#06080c', '#10141a', '#262c38'] },
+  // Snowy nights glow: snow and low cloud bounce the town's light back and forth.
+  snow: { day: ['#a3abb4', '#d6dadf', '#dfe4ea'], night: ['#2a2731', '#544d58', '#827c92'] },
+  fog: { day: ['#c2c6c9', '#c9cdd0', '#d5d9dc'], night: ['#20252b', '#252a30', '#3e4552'] },
+};
+const greyKind = (w) => (w.fog >= 0.5 ? 'fog' : w.storm ? 'storm' : w.snow > 0 ? 'snow' : w.rain > 0 ? 'rain' : 'cloud');
+const FLASH = new THREE.Color('#e8ecff');
+
 const SKY_VERTEX = /* glsl */ `
 varying vec3 vDir;
 void main() {
@@ -75,6 +90,8 @@ uniform float uCloudScale;
 uniform vec2 uCloudEdge;
 uniform float uCloudPainted;
 uniform vec3 uCloudShade;
+uniform vec3 uCloudLit;
+uniform float uSunVis;
 varying vec3 vDir;
 
 float cloudNoise(vec2 uv) {
@@ -92,11 +109,11 @@ void main() {
   float h = max(d.y, 0.0);
   vec3 col = mix(uHorizon, uZenith, pow(h, 0.5));
   float sd = max(dot(d, uSunDir), 0.0);
-  float day = 1.0 - uNight;
+  float day = (1.0 - uNight) * uSunVis; // uSunVis: hidden behind overcast (weather.js)
   // Haze glow around the sun, then the disc (or a pale moon at night).
   col += uSunColor * (pow(sd, 6.0) * 0.16 + pow(sd, 48.0) * 0.3) * day;
   col = mix(col, uSunColor * 5.0, smoothstep(0.99935, 0.9996, sd) * day);
-  col = mix(col, vec3(0.85, 0.88, 0.95), smoothstep(0.99975, 0.99982, sd) * uNight);
+  col = mix(col, vec3(0.85, 0.88, 0.95), smoothstep(0.99975, 0.99982, sd) * uNight * uSunVis);
 
   if (d.y > 0.0) {
     // Clouds on a flat layer overhead, drifting slowly.
@@ -108,7 +125,7 @@ void main() {
       // Painted clouds: flat white where the cloud thins toward the sun, a shade tone where it thickens.
       float toward = cloudNoise(uv + normalize(uSunDir.xz + 1e-4) * 0.03);
       float lit = smoothstep(-0.015, 0.015, n - toward + 0.01);
-      cloud = mix(uCloudShade, vec3(1.0) * (1.0 - 0.75 * uNight), lit);
+      cloud = mix(uCloudShade, uCloudLit * (1.0 - 0.75 * uNight), lit);
       cloud += uSunColor * pow(sd, 5.0) * 0.2 * day;
       col = mix(col, cloud, c);
     } else {
@@ -175,7 +192,13 @@ export class Environment {
       uCloudEdge: { value: new THREE.Vector2(0.5, 0.74) },
       uCloudPainted: { value: 0 },
       uCloudShade: { value: new THREE.Color(1, 1, 1) },
+      uCloudLit: { value: new THREE.Color(1, 1, 1) }, // painted clouds' sunlit side; greys under overcast
+      uSunVis: { value: 1 },
     };
+    this.weather = CLEAR;
+    this.base = null; // lit values before a lightning flash
+    this.flash = 0;
+    this.nextFlash = -1;
     this.dome = new THREE.Mesh(
       new THREE.SphereGeometry(3000, 48, 24),
       new THREE.ShaderMaterial({
@@ -201,32 +224,68 @@ export class Environment {
     return this.setNight(this.night);
   }
 
+  /** Sets the weather (a state from weather.js) on top of the style's sky and light. Returns the horizon colour. */
+  setWeather(w) {
+    this.weather = w || CLEAR;
+    this.nextFlash = -1;
+    return this.setNight(this.night);
+  }
+
   setNight(night) {
     this.night = night;
     const L = LOOKS[this.style][night ? 'night' : 'day'];
     const u = this.uniforms;
+    // Weather pulls the sky toward a grey for its kind and dims the sun; Clear changes nothing.
+    const W = this.weather;
+    const k = overcastOf(W);
+    const G = GREY[greyKind(W)][night ? 'night' : 'day'];
+    const toward = (a, b) => new THREE.Color(a).lerp(new THREE.Color(b), k);
+    const cover = Math.max(W.cloud, k);
     u.uCloudScale.value = L.cloud.scale;
-    u.uCloudEdge.value.set(...L.cloud.edge);
+    u.uCloudEdge.value.set(L.cloud.edge[0] - 0.22 * cover, L.cloud.edge[1] - 0.14 * cover);
     u.uCloudPainted.value = L.cloud.painted;
-    u.uCloudShade.value.set(L.cloud.shade);
-    u.uZenith.value.set(L.zenith);
-    u.uHorizon.value.set(L.horizon);
+    u.uCloudShade.value.set(L.cloud.shade).lerp(new THREE.Color(G[1]).multiplyScalar(0.8), 0.7 * k);
+    u.uCloudLit.value.set('#ffffff').lerp(new THREE.Color(G[1]).multiplyScalar(1.12), 0.75 * k);
+    u.uZenith.value.copy(toward(L.zenith, G[0]));
+    u.uHorizon.value.copy(toward(L.horizon, G[1]));
     u.uSunColor.value.set(L.sun);
-    u.uStars.value = L.stars;
+    u.uSunVis.value = 1 - k;
+    u.uStars.value = L.stars * (1 - k);
     u.uClouds.value = L.clouds;
     u.uNight.value = L.night;
-    this.scene.fog.color.set(L.horizon);
-    this.scene.background = new THREE.Color(L.horizon);
-    this.baseDensity = L.density;
-    this.hemi.color.set(L.hemiSky);
+    this.scene.fog.color.copy(u.uHorizon.value);
+    this.scene.background = u.uHorizon.value.clone();
+    this.baseDensity = fogDensityFor(W, L.density);
+    this.hemi.color.copy(toward(L.hemiSky, G[2]));
     this.hemi.groundColor.set(L.hemiGround);
-    this.hemi.intensity = L.hemi;
+    this.hemi.intensity = L.hemi * (1 + 0.1 * k);
     this.sun.color.set(L.sun);
-    this.sun.intensity = L.sunI;
-    this.sun.shadow.intensity = L.shadow;
+    this.sun.intensity = L.sunI * (1 - 0.8 * k);
+    this.sun.shadow.intensity = L.shadow * (1 - 0.85 * k);
     styleUniforms.uSunRef.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
+    this.base = { hemiI: this.hemi.intensity, zenith: u.uZenith.value.clone(), horizon: u.uHorizon.value.clone() };
+    this.flash = 0;
     this.dirty = true;
-    return `#${new THREE.Color(L.horizon).getHexString()}`;
+    return `#${u.uHorizon.value.getHexString()}`;
+  }
+
+  /** Lightning in a storm: a double flash every few seconds. */
+  lightning(t) {
+    if (!this.weather.storm || !this.base) return;
+    if (this.nextFlash < 0) this.nextFlash = t + 1.5;
+    if (t >= this.nextFlash) {
+      this.flashAt = t;
+      this.nextFlash = t + 4 + Math.random() * 9;
+    }
+    const e = t - (this.flashAt ?? -10);
+    const f = Math.max(0, 1 - Math.abs(e - 0.05) / 0.05) + 0.7 * Math.max(0, 1 - Math.abs(e - 0.24) / 0.07);
+    if (f <= 0 && this.flash <= 0) return;
+    this.flash = f;
+    const u = this.uniforms;
+    this.hemi.intensity = this.base.hemiI * (1 + 2.2 * f);
+    u.uZenith.value.copy(this.base.zenith).lerp(FLASH, 0.35 * Math.min(1, f));
+    u.uHorizon.value.copy(this.base.horizon).lerp(FLASH, 0.35 * Math.min(1, f));
+    this.scene.fog.color.copy(u.uHorizon.value);
   }
 
   /** Call after the scene's shadow casters change (new area). */
@@ -238,6 +297,7 @@ export class Environment {
     const p = camera.position;
     this.dome.position.copy(p);
     this.uniforms.uTime.value = t;
+    this.lightning(t);
     // Thinner fog from the air, so the overview reaches farther.
     this.scene.fog.density = this.baseDensity / (1 + Math.max(0, p.y - 2) / 400);
 

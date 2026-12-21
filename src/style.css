@@ -36,6 +36,8 @@ kbd {
   display: flex; flex-direction: column; min-width: 150px;
 }
 #place-name { font-weight: 700; font-size: 15px; }
+#weather-chip { font-size: 12px; opacity: 0.9; }
+#weather-chip.error { color: #ffb4a6; opacity: 1; }
 #status { font-size: 12px; opacity: 0.85; min-height: 1em; }
 #status.error { color: #ffb4a6; opacity: 1; }
 #search { display: flex; gap: 6px; }

@@ -16,6 +16,7 @@
     <header id="topbar">
       <div class="place">
         <span id="place-name">Loading…</span>
+        <span id="weather-chip" hidden></span>
         <span id="status" role="status" aria-live="polite"></span>
       </div>
       <form id="search" autocomplete="off" role="search">
@@ -37,6 +38,7 @@
       <button id="btn-fly" title="Fly / overview (F)" aria-pressed="false">Fly <kbd>F</kbd></button>
       <button id="btn-night" title="Day / night (N)" aria-pressed="false">Night <kbd>N</kbd></button>
       <button id="btn-style" title="Render style (V to change)">Realistic <kbd>V</kbd></button>
+      <button id="btn-weather" title="Weather: clear or live (R)">Clear <kbd>R</kbd></button>
       <button id="btn-link" title="Copy a link to this spot">Copy link</button>
       <button id="btn-menu" title="Menu (Esc)">Menu</button>
     </div>
@@ -53,7 +55,8 @@
     </div>
 
     <footer id="attribution">
-      © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors
+      © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<span id="weather-credit" hidden>
+      · Weather by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a></span>
     </footer>
 
     <div id="overlay" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
@@ -67,7 +70,7 @@
           <div><span class="mouse">Mouse</span> or <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> look</div>
           <div><kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump</div>
           <div><kbd>F</kbd> fly / overview, then <kbd>Space</kbd>/<kbd>C</kbd> up and down</div>
-          <div><kbd>N</kbd> day / night &nbsp; <kbd>V</kbd> render style</div>
+          <div><kbd>N</kbd> day / night &nbsp; <kbd>V</kbd> render style &nbsp; <kbd>R</kbd> live weather</div>
           <div><kbd>/</kbd> search &nbsp; <kbd>Esc</kbd> menu</div>
         </div>
         <div class="controls touch-only">
@@ -87,11 +90,22 @@
           <label><input type="radio" name="style" value="toy" /> Toy</label>
         </fieldset>
 
+        <fieldset class="styles weather">
+          <legend>Weather</legend>
+          <label><input type="radio" name="weather" value="clear" checked /> Clear</label>
+          <label title="The real weather here now, from Open-Meteo; updates every 10 minutes"><input type="radio" name="weather" value="live" /> Live</label>
+          <label><input type="radio" name="weather" value="cloudy" /> Cloudy</label>
+          <label><input type="radio" name="weather" value="rain" /> Rain</label>
+          <label><input type="radio" name="weather" value="storm" /> Storm</label>
+          <label><input type="radio" name="weather" value="snow" /> Snow</label>
+          <label><input type="radio" name="weather" value="fog" /> Fog</label>
+        </fieldset>
+
         <div class="options">
           <label><input type="checkbox" id="opt-reduced" /> Reduce motion</label>
           <label><input type="checkbox" id="opt-fps" /> Show FPS</label>
           <label>Look speed <input type="range" id="opt-sens" min="0.5" max="2.5" step="0.1" value="1" /></label>
-          <label>Move speed <input type="range" id="opt-move" min="0.5" max="4" step="0.25" value="1" /></label>
+          <label>Move speed <input type="range" id="opt-move" min="0.5" max="10" step="0.25" value="1" /> <output id="opt-move-val" for="opt-move">1×</output></label>
         </div>
       </div>
     </div>

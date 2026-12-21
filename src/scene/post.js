@@ -119,16 +119,24 @@ export class PostPass {
 
   /** Sets the look from a style's post settings. */
   configure(p) {
+    this.look = p;
+    const k = this.overcast || 0;
     const u = this.uniforms;
     u.uOutline.value = p.outline;
     u.uInk.value.set(...p.ink);
     u.uInkFar.value = p.inkFar;
-    u.uSat.value = p.saturation;
+    u.uSat.value = p.saturation * (1 - 0.3 * k); // grey weather mutes the colours a little
     u.uContrast.value = p.contrast;
-    u.uGain.value.set(...p.gain);
+    u.uGain.value.set(...p.gain).multiplyScalar(1 - 0.1 * k);
     u.uVignette.value = p.vignette;
     u.uBloom.value = p.bloom || 0;
     this.tiltMax = p.tilt;
+  }
+
+  /** How overcast the weather is, 0–1 (weather.js overcastOf). */
+  setOvercast(k) {
+    this.overcast = k;
+    if (this.look) this.configure(this.look);
   }
 
   setSize() {

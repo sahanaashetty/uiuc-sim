@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { GeoBuilder, rng } from './geo.js';
 import { makeLeafTexture, makeBarkTexture } from './textures.js';
 import { styleUniforms } from './styles.js';
+import { weatherUniforms } from './weather.js';
 
 // Leaf colour multipliers per tint group (see TREE_FORMS / GENUS in process.js):
 // 0 maple, 1 oak (deep), 2 bright, 3 elm, 4 conifer, 5 ornamental.
@@ -30,19 +31,22 @@ export const trunkRadius = (h, r) => Math.min(0.5, Math.max(0.07, 0.05 + h * 0.0
 const LEAF_VERTEX_HEAD = /* glsl */ `
 attribute vec2 aCorner;
 uniform float uTime;
+uniform float uWindSway;
 vec3 leafSpread() {
   vec3 r = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   vec3 u = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
   return r * aCorner.x + u * aCorner.y;
 }
 vec3 leafOffset() {
-  float s = sin(uTime * 1.7 + position.x * 0.31 + position.z * 0.23) * 0.05;
+  // Leaves stir, and toss harder and faster in wind (weather.js).
+  float s = sin(uTime * (1.7 + 1.6 * uWindSway) + position.x * 0.31 + position.z * 0.23) * (0.05 + 0.16 * uWindSway);
   return leafSpread() + vec3(s, 0.0, s * 0.6);
 }
 `;
 
 function patchLeafShader(shader, uniforms, withNormal) {
   shader.uniforms.uTime = uniforms.uTime;
+  shader.uniforms.uWindSway = weatherUniforms.uWindSway;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>\n${LEAF_VERTEX_HEAD}`)
     .replace('#include <begin_vertex>', 'vec3 transformed = vec3( position ) + leafOffset();');

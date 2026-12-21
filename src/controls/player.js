@@ -7,9 +7,9 @@ import * as THREE from 'three';
 export const EYE_HEIGHT = 1.7;
 export const RADIUS = 0.35;
 const WALK = 3.5; // m/s, a quick walk (real walking is ~1.4 but feels slow on screen)
-const SPRINT = 15; // a fast run, so crossing the Quad takes seconds rather than a minute
+const SPRINT = 25; // a very fast run, so crossing the Quad takes seconds rather than a minute
 const FLY = 35;
-const FLY_SPRINT = 150;
+const FLY_SPRINT = 300;
 const OVERVIEW_HEIGHT = 90;
 // A jump peaks at JUMP_V² / 2g ≈ 1.1 m after a third of a second: enough to hop
 // benches, bins and low walls (the collider ignores obstacles below your feet).

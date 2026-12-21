@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms } from './styles.js';
+import { weatherUniforms, WEATHER_GLSL } from './weather.js';
 
 export const GROUND_COLORS = {
   base: '#97a37b',
@@ -35,15 +36,17 @@ const MASK = { grass: '#000', pitch: '#000', shrub: '#000', wood: '#000', farmla
 /** Adds real-scale grain to a Lambert material. kind: 0 asphalt, 1 concrete, 2 pavers, 3 none. */
 function grainMaterial(kind, noise, opts = {}) {
   const mat = new THREE.MeshLambertMaterial({ vertexColors: true, depthTest: false, depthWrite: false, ...opts });
+  mat.userData.noSnow = true; // weather drawn below (paint lines stay as they are)
   if (kind === 3) return mat;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNoise = { value: noise };
     shader.uniforms.uGrain = styleUniforms.uGrain; // fainter grain in the painted styles
+    Object.assign(shader.uniforms, weatherUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;\nuniform float uGrain;')
+      .replace('#include <common>', `#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;\nuniform float uGrain;\n${WEATHER_GLSL}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -58,7 +61,12 @@ function grainMaterial(kind, noise, opts = {}) {
                  vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
                  float grout = 1.0 - smoothstep(0.0, 1.0, min(e.x, e.y));
                  diffuseColor.rgb *= mix(1.0, 0.86 + 0.26 * nB, uGrain) * (1.0 - 0.3 * grout);`
-        }`,
+        }
+        // Weather: wet paving darkens; roads stay mostly clear of snow, paths less so.
+        diffuseColor.rgb *= 1.0 - 0.3 * uWet;
+        // Plowed: wet slush and a light dusting, so roads and paths stay visible in snow.
+        diffuseColor.rgb *= 1.0 - 0.15 * uSnowCover;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.82, 0.86), uSnowCover * ${kind === 0 ? '0.12' : '0.28'} * (0.7 + 0.6 * nA));`,
       );
   };
   mat.customProgramCacheKey = () => `grain${kind}`;
@@ -96,7 +104,9 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     uLive: { value: new THREE.Vector3(0, 0, 0) }, // x, z, radius of the real-time shadow area
   };
   const groundMat = new THREE.MeshLambertMaterial({ map, depthTest: false, depthWrite: false });
+  groundMat.userData.noSnow = true; // its own snow, below: thick on lawns, thin on paving
   groundMat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, weatherUniforms);
     shader.uniforms.uMask = { value: maskTex };
     shader.uniforms.uNoise = { value: noise };
     shader.uniforms.uSize = { value: E * 2 };
@@ -105,7 +115,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;\nuniform float uGrain;',
+        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;\nuniform float uGrain;\n${WEATHER_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
@@ -123,8 +133,18 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         float paverK = (0.86 + 0.25 * nB) * (1.0 - 0.28 * (1.0 - smoothstep(0.0, 1.0, min(e.x, e.y))));
         float g = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0);
         diffuseColor.rgb *= mix(1.0, g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK, uGrain);
+        // Weather (weather.js): rain darkens paving most; snow lies thick on lawns, in drifts,
+        // thinner on paths and thinnest on car parks; a grey sky fades the baked shadows.
+        float hard = clamp(m.r + m.g + m.b, 0.0, 1.0);
+        diffuseColor.rgb *= 1.0 - uWet * (0.1 + 0.22 * hard);
+        float drift = 0.72 + 0.28 * smoothstep(0.3, 0.7, nC + 0.4 * (nA - 0.5));
+        // Roads and paths are plowed: wet, dark and only lightly covered; lawns take the full snow.
+        diffuseColor.rgb *= 1.0 - 0.18 * uSnowCover * hard;
+        float snowK = uSnowCover * drift * (1.0 - 0.75 * m.r) * (1.0 - 0.6 * m.g) * (1.0 - 0.6 * m.b);
+        vec3 snowCol = mix(vec3(0.85, 0.88, 0.93), vec3(0.97, 0.98, 1.0), clamp(0.55 + 0.5 * (nB - 0.5) + 0.6 * (nC - 0.5), 0.0, 1.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, clamp(snowK, 0.0, 1.0));
         float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
-        diffuseColor.rgb *= mix(1.0, uShadeK, (1.0 - texture2D(uShade, vMapUv).r) * live);`,
+        diffuseColor.rgb *= mix(1.0, uShadeK, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));`,
       );
   };
   groundMat.customProgramCacheKey = () => 'painted-ground';

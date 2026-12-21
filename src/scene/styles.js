@@ -12,6 +12,7 @@
 // uniforms, sky and light settings and a few textures; the scene is never rebuilt.
 
 import * as THREE from 'three';
+import { weatherUniforms, WEATHER_GLSL } from './weather.js';
 
 export const STYLES = {
   realistic: {
@@ -82,18 +83,33 @@ ${THREE.ShaderChunk.lights_lambert_pars_fragment.replace(
   : null;
 if (!STYLED_LAMBERT) console.warn('styles: three.js Lambert shader changed; cel shading is off');
 
-/** Gives a Lambert material the style uniforms, keeping any shader patch it already has. */
+// Weather on every surface (weather.js): rain darkens a little, snow settles on whatever faces up.
+const WEATHER_SURFACE = `
+	{
+		vec3 worldUp = inverseTransformDirection( normal, viewMatrix );
+		diffuseColor.rgb *= 1.0 - 0.12 * uWet;
+		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.9, 0.92, 0.95 ), uSnowCover * smoothstep( 0.5, 0.85, worldUp.y ) );
+	}`;
+
+/**
+ * Gives a Lambert material the style and weather uniforms, keeping any shader patch it already has.
+ * Materials that draw their own weather (the painted ground) set `userData.noSnow`.
+ */
 export function stylizeMaterial(mat) {
   if (!mat?.isMeshLambertMaterial || mat.userData.styled || !STYLED_LAMBERT) return mat;
   mat.userData.styled = true;
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey();
+  const ownWeather = !!mat.userData.noSnow;
   mat.onBeforeCompile = function (shader, renderer) {
     prev.call(this, shader, renderer);
-    Object.assign(shader.uniforms, styleUniforms);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_lambert_pars_fragment>', STYLED_LAMBERT);
+    Object.assign(shader.uniforms, styleUniforms, weatherUniforms);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${WEATHER_GLSL}`)
+      .replace('#include <lights_lambert_pars_fragment>', STYLED_LAMBERT);
+    if (!ownWeather) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${WEATHER_SURFACE}`);
   };
-  mat.customProgramCacheKey = () => `${prevKey}|styled`;
+  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}`;
   return mat;
 }
 

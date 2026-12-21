@@ -3,6 +3,7 @@ import { buildWorld } from './scene/world.js';
 import { Environment } from './scene/sky.js';
 import { STYLES, STYLE_IDS, setStyleUniforms } from './scene/styles.js';
 import { PostPass } from './scene/post.js';
+import { Precipitation, PRESETS, CLEAR, WEATHER_MODES, applyWeatherUniforms, fetchLiveWeather, overcastOf } from './scene/weather.js';
 import { Collider, viewpointFor } from './collision.js';
 import { Player, RADIUS } from './controls/player.js';
 import { Minimap } from './hud/minimap.js';
@@ -30,6 +31,8 @@ const camera = new THREE.PerspectiveCamera(isTouch ? 70 : 62, window.innerWidth 
 const env = new Environment(scene, renderer, { quality });
 // Outlines, grading and tilt-shift for the Anime and Toy styles (Realistic renders directly).
 const post = new PostPass(renderer, { samples: isTouch ? 0 : 4 });
+// Rain and snow around the camera (weather.js).
+const precip = new Precipitation(scene, { quality });
 
 // ---------- app state ----------
 
@@ -46,6 +49,8 @@ const state = {
   night: false,
   loading: false,
   style: STYLES[savedStyle] ? savedStyle : 'realistic',
+  weatherMode: localStorage.getItem('weather') || 'clear', // 'clear', 'live' or a preset
+  weather: CLEAR,
 };
 
 function setStatus(text, isError = false) {
@@ -78,6 +83,7 @@ function showArea(area, spawn) {
   minimap.setArea(area);
   env.invalidate();
   applyLighting();
+  refreshLiveWeather(); // live weather follows the area
 
   const s = spawn || area.spawn || { x: 0, z: 0, yaw: 0 };
   const [x, z] = state.collider.findFree(s.x, s.z, RADIUS);
@@ -272,6 +278,12 @@ document.querySelectorAll('input[name="style"]').forEach((el) =>
     if (el.checked) applyStyle(el.value);
   }),
 );
+$('btn-weather').addEventListener('click', toggleWeather);
+document.querySelectorAll('input[name="weather"]').forEach((el) =>
+  el.addEventListener('change', () => {
+    if (el.checked) setWeatherMode(el.value);
+  }),
+);
 $('btn-link').addEventListener('click', async () => {
   const link = currentLink();
   history.replaceState(null, '', link);
@@ -324,6 +336,7 @@ window.addEventListener('keydown', (e) => {
     $('search-input').focus();
   } else if (e.code === 'KeyN' && player.enabled) toggleNight();
   else if (e.code === 'KeyV' && player.enabled) cycleStyle();
+  else if (e.code === 'KeyR' && player.enabled) toggleWeather();
   else if (e.key === 'Escape' && !player.locked && performance.now() - pausedAt > 400) (overlay.hidden ? pause() : start());
   else if (e.key === '`') toggleFps();
 });
@@ -332,8 +345,10 @@ window.addEventListener('keydown', (e) => {
 const reduced = $('opt-reduced');
 reduced.checked = matchMedia('(prefers-reduced-motion: reduce)').matches || localStorage.getItem('reducedMotion') === '1';
 player.reducedMotion = reduced.checked;
+precip.setEnabled(!reduced.checked);
 reduced.addEventListener('change', () => {
   player.reducedMotion = reduced.checked;
+  precip.setEnabled(!reduced.checked);
   localStorage.setItem('reducedMotion', reduced.checked ? '1' : '0');
 });
 $('opt-fps').addEventListener('change', (e) => ($('fps').hidden = !e.target.checked));
@@ -350,10 +365,15 @@ sens.addEventListener('input', () => {
   localStorage.setItem('mouseSpeed', sens.value);
 });
 const move = $('opt-move');
+const moveVal = $('opt-move-val');
 move.value = localStorage.getItem('moveSpeed') || '1';
-player.speedScale = Number(move.value);
-move.addEventListener('input', () => {
+const setMove = () => {
   player.speedScale = Number(move.value);
+  moveVal.textContent = `${Number(move.value)}×`;
+};
+setMove();
+move.addEventListener('input', () => {
+  setMove();
   localStorage.setItem('moveSpeed', move.value);
 });
 
@@ -382,7 +402,87 @@ function toggleNight() {
   state.night = !state.night;
   $('btn-night').setAttribute('aria-pressed', String(state.night));
   applyLighting();
+  precip.set(state.weather, state.night);
 }
+
+// ---------- weather ----------
+
+let liveTimer = null;
+let liveRequest = 0;
+
+/** Clear (the default look), live (the real weather at the area's centre) or a preset. */
+function setWeatherMode(mode) {
+  if (!WEATHER_MODES.some(([id]) => id === mode)) mode = 'clear';
+  state.weatherMode = mode;
+  localStorage.setItem('weather', mode);
+  clearInterval(liveTimer);
+  liveTimer = null;
+  liveRequest++; // ignore any live answer still on its way
+  if (mode === 'live') {
+    weatherControls();
+    refreshLiveWeather();
+    liveTimer = setInterval(refreshLiveWeather, 10 * 60 * 1000);
+  } else showWeather(PRESETS[mode]);
+}
+
+function toggleWeather() {
+  setWeatherMode(state.weatherMode === 'clear' ? 'live' : 'clear');
+  setStatus(`Weather: ${state.weatherMode === 'live' ? 'live' : 'clear'}`);
+  setTimeout(() => setStatus(''), 2000);
+}
+
+async function refreshLiveWeather() {
+  const c = state.area?.center;
+  if (state.weatherMode !== 'live' || !c) return; // showArea asks again once an area is loaded
+  const req = ++liveRequest;
+  if (!state.weather.live) weatherChip('Live weather: loading…');
+  try {
+    const w = await fetchLiveWeather(c.lat, c.lon);
+    if (req === liveRequest && state.weatherMode === 'live') showWeather({ ...w, live: true });
+  } catch (err) {
+    if (req !== liveRequest || state.weatherMode !== 'live') return;
+    console.warn('live weather failed', err);
+    showWeather(CLEAR);
+    weatherChip('Live weather unavailable (offline?)', true);
+  }
+}
+
+function showWeather(w) {
+  state.weather = w;
+  applyWeatherUniforms(w);
+  precip.set(w, state.night);
+  post.setOvercast(overcastOf(w));
+  document.body.style.background = env.setWeather(w);
+  weatherControls();
+  if (w.live) weatherChip(`Live: ${w.label}${w.tempC == null ? '' : `, ${formatTemp(w.tempC)}`}`);
+  else if (state.weatherMode !== 'live') weatherChip('');
+  $('weather-credit').hidden = !w.live; // Open-Meteo's data is CC BY 4.0
+}
+
+/** Toolbar button and menu radios follow the chosen mode. */
+function weatherControls() {
+  const mode = state.weatherMode;
+  const label = WEATHER_MODES.find(([id]) => id === mode)[1];
+  const w = state.weather;
+  const btn = $('btn-weather');
+  btn.innerHTML = `${label} <kbd>R</kbd>`;
+  btn.setAttribute('aria-pressed', String(mode !== 'clear'));
+  btn.title = `Weather: ${mode === 'live' && w.live ? `live, ${w.label.toLowerCase()}` : label.toLowerCase()} (R: clear or live)`;
+  document.querySelectorAll('input[name="weather"]').forEach((el) => (el.checked = el.value === mode));
+}
+
+function weatherChip(text, isError = false) {
+  const el = $('weather-chip');
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle('error', isError);
+}
+
+const formatTemp = (c) => (/^en-US\b/.test(navigator.language) ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshLiveWeather(); // cached for 10 minutes
+});
 
 function applyLighting() {
   document.body.style.background = env.setNight(state.night);
@@ -412,6 +512,7 @@ function cycleStyle() {
   setTimeout(() => setStatus(''), 2000);
 }
 applyStyle(state.style);
+setWeatherMode(state.weatherMode);
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -431,6 +532,7 @@ renderer.setAnimationLoop((now) => {
   const t = timer.getElapsed();
   player.update(dt);
   env.update(camera, t);
+  precip.update(camera, t, renderer);
   if (state.world) {
     state.world.update(player.reducedMotion ? 0 : t);
     const live = env.shadowArea;
@@ -457,4 +559,4 @@ renderer.setAnimationLoop((now) => {
 boot();
 
 // Handle for debugging and automated checks: open the page with ?debug.
-if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, applyStyle, renderer, scene, env, post };
+if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, applyStyle, setWeatherMode, showWeather, precip, renderer, scene, env, post };

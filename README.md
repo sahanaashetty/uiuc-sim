@@ -12,6 +12,7 @@ Everything is generated from the map data, so it works for any place:
 - **Street furniture:** benches, lamps, bins, bike racks, bus stops, hydrants, signals and flagpoles, plus hedges, walls and fences.
 - **Sky and light:** a sky with drifting clouds, and stars at night. The sun casts real shadows near you and baked shadows in the distance. Haze matches the horizon.
 - **Render styles:** Realistic, Anime (cel shading, ink outlines, saturated colour) and Toy (soft, bright colours with a tilt-shift blur). Press `V` to switch.
+- **Weather:** Clear by default. **Live** mirrors the real current weather at the place (falling snow, snow on roofs and lawns, rain and wet ground, overcast, fog, thunderstorms with lightning). Presets let you try each one. Press `R` to switch between Clear and Live.
 
 Three.js, plain JavaScript and Vite. Everything runs in the browser.
 
@@ -31,9 +32,17 @@ npm run build      # static site in dist/
 | `W` `A` `S` `D` walk, `Shift` run, `Space` jump | Left stick walks; push it all the way to run. Jump button |
 | Mouse looks (click the view to capture the pointer); arrow keys also turn and look | Drag anywhere else to look |
 | `F` fly/overview, then `Space`/`E` up and `C`/`Q` down | Fly button, then ▲ ▼ |
-| `N` day/night, `V` render style, `/` search, `Esc` menu, `` ` `` FPS counter | Toolbar buttons |
+| `N` day/night, `V` render style, `R` weather (Clear or Live), `/` search, `Esc` menu, `` ` `` FPS counter | Toolbar buttons |
 
-Walking is 3.5 m/s, running 15 m/s, and flying 35 m/s (150 m/s with `Shift`). A jump clears about 1.1 m, enough for benches and low walls. **Move speed** in the `Esc` menu scales all of them from 0.5× to 4× and is remembered.
+Walking is 3.5 m/s, running 25 m/s, and flying 35 m/s (300 m/s with `Shift`). A jump clears about 1.1 m, enough for benches and low walls. **Move speed** in the `Esc` menu scales all of them from 0.5× to 10× and is remembered.
+
+### Weather
+
+The **Weather** choices in the `Esc` menu are Clear (the default), Live, and presets: Cloudy, Rain, Storm, Snow and Fog. The choice is remembered.
+
+**Live** asks [Open-Meteo](https://open-meteo.com/) (free, no key) for the current weather at the area's center, and refreshes every 10 minutes while the app is open, or when you come back to the tab. The place name shows what it found, such as "Live: Light snow, 28°F", and the on-screen credits add Open-Meteo. Falling snow only settles on the ground when it's near or below freezing; snow already on the ground shows whatever the temperature. If the weather service can't be reached, it falls back to Clear and says so.
+
+Weather changes the sky, light, fog and every surface: snow on roofs, lawns and treetops (roads and paths are plowed), darker wet ground in rain, and leaves that sway more in wind. **Reduce motion** hides falling rain and snow, but the ground and sky still show the weather.
 
 Search finds a building in the current area first, and you land facing it (try "Altgeld"). If nothing matches, it geocodes the text as a place or address and loads that area. **Copy link** shares your exact spot and heading.
 
@@ -57,7 +66,8 @@ preloaded place ─▶ public/data/<id>.json (baked by scripts/bake.mjs) ──�
 | [src/scene/ground.js](src/scene/ground.js) | One plane with a canvas-painted texture of every mapped area. A shader adds real-scale grain per surface (grass, asphalt, concrete, pavers) and baked shadows. Roads and paths are crisp geometry on top. Ground layers draw in a fixed order with depth testing off, so they never z-fight. |
 | [src/scene/trees.js](src/scene/trees.js) | Bark-textured trunks and limbs, plus leaf clusters as camera-facing, alpha-tested cards. The same trick runs in the shadow pass, so crowns cast leafy shadows. |
 | [src/scene/props.js](src/scene/props.js) | Street furniture turned to face the nearest path or road, plus hedges, walls and fences. Lamps glow at night. |
-| [src/scene/sky.js](src/scene/sky.js) | The sky shader, fog, sun and hemisphere light. The shadow map only re-renders when you've moved a few meters, snapped to whole texels. |
+| [src/scene/sky.js](src/scene/sky.js) | The sky shader, fog, sun and hemisphere light. The shadow map only re-renders when you've moved a few meters, snapped to whole texels. Weather greys the sky and clouds, dims the sun and shadows, thickens the fog and flashes lightning. |
+| [src/scene/weather.js](src/scene/weather.js) | Weather states (presets and Open-Meteo's current weather mapped from WMO codes), a few shared shader uniforms that every material reads (snow cover, wetness, overcast, wind), and rain and snow: a few thousand streaks and flakes in a box that follows the camera, moved entirely on the GPU. |
 | [src/scene/textures.js](src/scene/textures.js), [geo.js](src/scene/geo.js) | Textures drawn on canvas at load time, so the app ships no image files. Includes five historic facade styles drawn from photos of the Quad, and one-off facades for Grainger and the CIF. A small geometry toolkit: polygon offsets, insets for roofs, and tubes. |
 | [src/collision.js](src/collision.js) | 2D collision: the player is a circle. Walls (footprint edges, benches, fences, hedges) are segments and tree trunks and poles are circles, all in a spatial grid. Movement is broken into small steps so sprinting can't pass through walls. Also finds open ground to spawn on and a viewpoint for each building. |
 | [src/controls/player.js](src/controls/player.js) | First-person movement: pointer lock (drag-to-look if the lock is refused), keyboard, touch joystick, sprint and fly mode. |
@@ -146,12 +156,13 @@ Any key named `note` is ignored, so place files can say where a value came from.
 - **Landmark looks are simplified.** For example, Lincoln Hall's terra cotta panels and grouped bay windows aren't modeled, and window layouts are regular rather than copied from each facade. The sculpture on the Bardeen Quad lawn isn't modeled.
 - **Creeks are approximate.** The terrace widths vary smoothly rather than following the real walls, and the creek's walkways and steps down to the water aren't modeled. You can't walk into a channel.
 - **Storefronts** are placed from shop points, so a shop mapped far from its building, or inside a mall, gets no storefront. Sign colours are generic.
-- **Phones** get smaller textures and shadow maps, fewer leaf cards, no anti-aliasing and a wider field of view.
+- **Weather is a mood, not a forecast.** Live weather comes from a weather model for the area's center, not a local station. Snow depth isn't modeled: lying snow is either there or not. Puddles, icicles and bare winter trees aren't modeled.
+- **Phones** get smaller textures and shadow maps, fewer leaf cards and raindrops, no anti-aliasing and a wider field of view.
 - **Flat ground only.** Terrain is an M4 item.
 - Debug handle: open the page with `?debug` to get `window.__app`, which the automated checks use.
 
 ## Data and license
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the [ODbL](https://opendatacommons.org/licenses/odbl/). The credit is shown on screen at all times. Geocoding is by [Nominatim](https://operations.osmfoundation.org/policies/nominatim/), used lightly and cached. Map data queries go through the [Overpass API](https://overpass-api.de/).
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the [ODbL](https://opendatacommons.org/licenses/odbl/). The credit is shown on screen at all times. Geocoding is by [Nominatim](https://operations.osmfoundation.org/policies/nominatim/), used lightly and cached. Map data queries go through the [Overpass API](https://overpass-api.de/). Live weather is from [Open-Meteo](https://open-meteo.com/) ([CC BY 4.0](https://open-meteo.com/en/licence)).
 
 Building looks were researched from Wikipedia, Wikidata and photos on Wikimedia Commons, used as reference only. The app ships no photos. The CIF also draws on [SOM's project page](https://www.som.com/?p=27409) and the Grainger College of Engineering's [CIF tour page](https://grainger.illinois.edu/about/self-guided-tour/campus-instructional-facility), and the Campustown towers on [SKYDB](https://www.skydb.net/building/589168950/illini-tower-champaign/), [SkyscraperPage](https://skyscraperpage.com/b170302) and [MSA](https://www.msa-ps.com/our-experience/skyline-tower/).
