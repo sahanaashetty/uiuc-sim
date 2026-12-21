@@ -4,7 +4,7 @@ Walk through a real place in first person, built in 3D from OpenStreetMap data. 
 
 Everything is generated from the map data, so it works for any place:
 - **Buildings:** facades with windows lined up to floors, chosen by material and use. They have a stone base, a cornice and parapet, and doors at mapped entrances. Roofs follow `roof:shape` (hipped, pyramidal, domes) and have textured shingles or membranes and rooftop units. Windows light up at night.
-- **Landmarks:** a place file can describe what specific buildings really look like. On the Quad, 25 buildings have a look researched from photos and Wikipedia: wall style (Georgian brick, limestone-trimmed classical, rock-faced Romanesque, Victorian), roof shape and material, dormers, chimneys, and features such as Foellinger Auditorium's dome and portico, Altgeld Hall's chime tower and turret, and the Illini Union's cupola. On the Engineering campus, Grainger Engineering Library has its two pavilions (diamond-pattern brick, three arches, lunette windows, steep metal roofs, chimneys) and curved middle wing with porch and skylight, and the Campus Instructional Facility has its brick piers, glass base and curtain walls, black steel columns and thin roof slab.
+- **Landmarks:** a place file can describe what specific buildings really look like. On the Quad, 25 buildings have a look researched from photos and Wikipedia: wall style, roof shape and material, dormers, chimneys, and features such as Foellinger Auditorium's dome and portico, Altgeld Hall's chime tower and turret, and the Illini Union's cupola. Twelve of them also have their walls drawn floor by floor from photos: the real window shapes and groupings (round-arched triples, paired sashes, three-light bays), stone or brick arches over them, rough stone ground floors, terra cotta panels and sill courses. Their entrances are modelled too: Noyes Laboratory's rusticated arch with its inscription panel and round shafts, Altgeld Hall's arched doorway under its gable, Foellinger's three arched doors behind the columns, and the Natural History Building's gabled end pavilions on Green Street and limestone gable on Mathews Avenue. On the Engineering campus, Grainger Engineering Library has its two pavilions (diamond-pattern brick, three arches, lunette windows, steep metal roofs, chimneys) and curved middle wing with porch and skylight, and the Campus Instructional Facility has its brick piers, glass base and curtain walls, black steel columns and thin roof slab.
 - **Creeks:** open waterways are cut into the ground as channels with stepped limestone terraces and grass ledges, concrete walls with steel struts, or grassy banks. They have rippling water, culvert mouths where the creek goes underground, and footbridges with railings. Boneyard Creek uses the terraces on the Engineering campus and concrete in Urbana.
 - **Storefronts:** mapped shops, cafés and restaurants get a glass shopfront, a coloured awning and a name sign on the wall facing the street, which light up at night. Sidewalks along shopping streets are paved out to the storefronts, as on Green Street.
 - **Trees:** each OSM tree point gets a trunk, limbs and leaf clusters, with its shape and color based on the genus (oaks spread, conifers are conical).
@@ -12,7 +12,7 @@ Everything is generated from the map data, so it works for any place:
 - **Street furniture:** benches, lamps, bins, bike racks, bus stops, hydrants, signals and flagpoles, plus hedges, walls and fences.
 - **Sky and light:** a sky with drifting clouds, and stars at night. The sun casts real shadows near you and baked shadows in the distance. Haze matches the horizon. Press `N` to go from day to golden hour (a low, warm sun with long shadows) to night.
 - **Render styles:** three looks, switched instantly with `1` `2` `3` or the buttons under the minimap. The choice is remembered.
-  - **Realistic:** the detailed look, with photo-like textures.
+  - **Realistic:** the detailed look, with photo-like textures. Its tone curve keeps the colour of brick and slate in shade (a gentler version of Khronos PBR Neutral), and roofs pick up the sky's colour at grazing angles, as slate does.
   - **Painterly:** a hand-painted storybook look. Light falls in soft bands, shade is tinted teal by day and lavender at golden hour, and edges against the sky catch a warm rim. Colours look brushed, the distance pales into haze, and bright areas glow softly. Trees are clusters of round, swaying foliage, and the lawns grow a swaying grass field with small flowers.
   - **Life-sim:** a clean, cheerful dollhouse look. It has pastel colours, soft shading in corners and along edges, gentle shadows, rounded tree canopies, planters by doors, puffy rain and big fluffy snowflakes.
   - In both painted styles, trees follow the season (fresh greens and blossom in spring, orange and red in fall) and darken in rain. In Painterly, broadleaf trees go bare under snow.
@@ -62,18 +62,18 @@ preloaded place ─▶ public/data/<id>.json (baked by scripts/bake.mjs) ──�
 | --- | --- |
 | [src/osm/process.js](src/osm/process.js) | The shared pipeline. Builds the Overpass query, projects lat/lon to local meters (equirectangular around the center), joins multipolygon rings, simplifies shapes (Douglas–Peucker) and drops slivers. Picks heights: `height`, then `building:levels` × 3.5 m, then a default of 3 levels. The bake script and live search both use it. |
 | [src/scene/world.js](src/scene/world.js) | Builds the scene for an area from the modules below. Everything is merged into a few meshes per material, so draw calls stay in the dozens. Drops trees, props and fence pieces that fall inside a creek. |
-| [src/scene/buildings.js](src/scene/buildings.js) | Banded walls with facade textures repeated a whole number of times per wall, so windows line up with floors. Hipped, mansard and pyramidal roofs and domes; dormers, chimneys, belt courses, quoins, eaves, doors and rooftop units. A building's `look` (see below) overrides the generic choices. Simple 3D Buildings parts (towers, domes) are drawn over their outlines. Also builds an invisible extrusion used to pick building names. |
-| [src/scene/features.js](src/scene/features.js) | Architectural features placed from place files: porticos (Ionic, Doric, Corinthian or square columns, pediments, balustrades), towers with belfries and pinnacles, turrets, cupolas, gables, arched entrances, lunette windows, arcades, roof skylights, freestanding columns and bands. Each attaches to the wall facing a compass side, nearest a given point. |
+| [src/scene/buildings.js](src/scene/buildings.js) | Banded walls with facade textures repeated a whole number of times per wall, so windows line up with floors. A researched facade (`facade`, below) gets its own texture, stretched once from the plinth to the cornice. Hipped, mansard and pyramidal roofs and domes, with a sky sheen at grazing angles in Realistic; dormers, chimneys, belt courses, quoins, eaves, doors and rooftop units. A building's `look` (see below) overrides the generic choices. Simple 3D Buildings parts (towers, domes) are drawn over their outlines. Also builds an invisible extrusion used to pick building names. |
+| [src/scene/features.js](src/scene/features.js) | Architectural features placed from place files: porticos (Ionic, Doric, Corinthian or square columns, pediments, balustrades), towers with belfries, pinnacles and corner shafts, turrets, cupolas, gables (optionally on a projecting front with its own facade), arched entrances (in plain stone or textured masonry, with voussoirs, an inscription panel and shafts), lunette windows, arcades, roof skylights, freestanding columns, lamp pylons and bands. Each attaches to the wall facing a compass side, nearest a given point. |
 | [src/scene/water.js](src/scene/water.js) | Creek channels: plans each open waterway (centerline, water width from the mapped water area, bank profiles, opening outline, bridge decks, collision walls), then builds it. The ground is a flat plane that writes no depth, so the channel's below-ground faces keep only pixels whose line of sight reaches ground level inside the opening, using a small mask texture per channel. |
 | [src/scene/shops.js](src/scene/shops.js) | Storefronts: glass, bulkheads, mullions, awnings and signs painted into one text atlas. Colours are picked from the name, not copied from brands. |
-| [src/scene/styles.js](src/scene/styles.js), [post.js](src/scene/post.js) | Render styles. Each style has a palette that tints the ground, buildings, trees and lamps, and a shading patch for every material: banded light, brushed colour from world-space noise, and haze that loses saturation with distance. It also sets one full-screen pass, which adds a rim light where an edge meets the sky, soft occlusion and edge highlights from the depth buffer, bloom, colour grading with a pastel lift, a vignette and tilt-shift. Realistic skips the pass. |
+| [src/scene/styles.js](src/scene/styles.js), [post.js](src/scene/post.js) | Render styles, and Realistic's tone curve. Each style has a palette that tints the ground, buildings, trees and lamps, and a shading patch for every material: banded light, brushed colour from world-space noise, and haze that loses saturation with distance. It also sets one full-screen pass, which adds a rim light where an edge meets the sky, soft occlusion and edge highlights from the depth buffer, bloom, colour grading with a pastel lift, a vignette and tilt-shift. Realistic skips the pass. |
 | [src/scene/grass.js](src/scene/grass.js) | Painterly's grass field: tens of thousands of blades and a few flowers in a square that follows you. The geometry is empty; each blade's position, height, colour and sway come from a hash of its world cell, on the GPU. Blades grow only on lawns, lie down under snow and lean with the wind. |
 | [src/scene/ground.js](src/scene/ground.js) | One plane with a canvas-painted texture of every mapped area. A shader adds real-scale grain per surface (grass, asphalt, concrete, pavers) and baked shadows. Roads and paths are crisp geometry on top. Ground layers draw in a fixed order with depth testing off, so they never z-fight. |
 | [src/scene/trees.js](src/scene/trees.js) | Bark-textured trunks and limbs, plus leaf clusters as camera-facing, alpha-tested cards. The same trick runs in the shadow pass, so crowns cast leafy shadows. In the painted styles, crowns are instead lumpy, swaying foliage blobs (stacked cones for conifers). They are grouped into one instanced mesh per 160 m tile, so tiles out of view are skipped. |
 | [src/scene/props.js](src/scene/props.js) | Street furniture turned to face the nearest path or road, plus hedges, walls and fences. Lamps glow at night. Life-sim adds a planter on each side of every mapped door. |
 | [src/scene/sky.js](src/scene/sky.js) | The sky shader, fog, sun and hemisphere light, for each style at day, golden hour and night. The shadow map only re-renders when you've moved a few meters, snapped to whole texels. Weather moves the sky and clouds toward the style's colours for that weather, dims the sun and shadows, thickens the fog and flashes lightning. A new sun direction (golden hour) re-bakes the ground's distant shadows. |
 | [src/scene/weather.js](src/scene/weather.js) | Weather states (presets and Open-Meteo's current weather mapped from WMO codes), a few shared shader uniforms that every material reads (snow cover, wetness, overcast, wind), and rain and snow: a few thousand streaks and flakes in a box that follows the camera, moved entirely on the GPU. |
-| [src/scene/textures.js](src/scene/textures.js), [geo.js](src/scene/geo.js) | Textures drawn on canvas at load time, so the app ships no image files. Includes five historic facade styles drawn from photos of the Quad, and one-off facades for Grainger and the CIF. A small geometry toolkit: polygon offsets, insets for roofs, and tubes. |
+| [src/scene/textures.js](src/scene/textures.js), [geo.js](src/scene/geo.js) | Textures drawn on canvas at load time, so the app ships no image files. Includes five historic facade styles drawn from photos of the Quad, one-off facades for Grainger and the CIF, and the drawing of researched facades (`facade` recipes) from a place file. A small geometry toolkit: polygon offsets, insets for roofs, and tubes. |
 | [src/collision.js](src/collision.js) | 2D collision: the player is a circle. Walls (footprint edges, benches, fences, hedges) are segments and tree trunks and poles are circles, all in a spatial grid. Movement is broken into small steps so sprinting can't pass through walls. Also finds open ground to spawn on and a viewpoint for each building. |
 | [src/controls/player.js](src/controls/player.js) | First-person movement: pointer lock (drag-to-look if the lock is refused), keyboard, touch joystick, sprint and fly mode. |
 | [src/hud/](src/hud/) | Minimap (north-up, click it to zoom) and the building name label (raycast from the crosshair or the mouse). |
@@ -124,17 +124,47 @@ An override can set `levels`, `height`, `min` (height of the underside) or `skip
 | Key | What it sets |
 | --- | --- |
 | `wall` | Facade style: `brick`, `buff`, `stone`, `concrete`, `glass`, `housing`, `industrial`, the historic `georgian`, `classical`, `romanesque`, `victorian`, `rubble`, or the one-off `diaper`, `graingerBase`, `grainger` (Grainger) and `brickPier`, `curtain` (CIF) |
-| `sides` | A different wall style per side, e.g. `{ "N": "brickPier", "S": "brickPier" }` |
+| `facade` | The building's walls described floor by floor from photos, in place of `wall` (see below) |
+| `sides` | A different wall style per side, e.g. `{ "N": "brickPier", "S": "brickPier" }`, or a `facade` recipe for that side |
 | `tint`, `trim` | Wall tint and trim color |
 | `wallTop`, `floors` | Height where the walls stop and the roof starts; floors drawn on the walls |
 | `plinth`, `plinthColor`, `base` | Stone plinth height; a ground storey in another style, e.g. `{ "h": 4.6, "wall": "rubble" }` |
 | `belts`, `quoins`, `cornice`, `eave` | Stone belt courses at given heights, corner quoins, a cornice band, or an overhanging eave `{ "overhang", "h", "color" }` |
 | `roof`, `roofH`, `run`, `roofColor`, `roofMaterial`, `roofSimplify` | Roof shape (`hipped`, `mansard`, `pyramidal`, `dome`, `flat`), height, how far the slope runs in from the eave, color or material (`slate`, `grey-slate`, `green-slate`, `red-tile`, `copper` or hex), `metal` for a standing-seam roof, and how much to straighten small jogs in the outline first |
 | `parapet` | `false` for walls that stop flush, with no parapet |
-| `dormers`, `chimneys`, `dome` | Dormers `{ "spacing", "w", "h" }`; chimneys `{ "count" }` or `{ "at": [[x, z], …] }`; dome `{ "ribs", "ring", "lantern" }` |
-| `features` | A list of `portico`, `tower`, `turret`, `cupola`, `gable`, `arch`, `chimneys`, `lunette`, `arcade`, `skylight`, `posts` or `band`. Each takes `side` (`N`, `E`, `S`, `W`) and/or `at: [x, z]`; see [features.js](src/scene/features.js) for each type's options |
+| `dormers`, `chimneys`, `dome` | Dormers `{ "spacing", "w", "h", "align" }` (`align` puts one over each whole bay); chimneys `{ "count" }` or `{ "at": [[x, z], …] }`; dome `{ "ribs", "ring", "lantern" }` |
+| `features` | A list of `portico`, `tower`, `turret`, `cupola`, `gable`, `arch`, `chimneys`, `lunette`, `arcade`, `skylight`, `posts`, `pylons` or `band`. Each takes `side` (`N`, `E`, `S`, `W`) and/or `at: [x, z]`; see [features.js](src/scene/features.js) for each type's options |
 
 Any key named `note` is ignored, so place files can say where a value came from.
+
+#### Researched facades
+
+A `facade` recipe draws one building's walls from photos of it. `bay` is the window spacing in meters. `floors` run from the bottom up and are scaled to fit between the plinth and the cornice. Each wall gets a whole number of bays, so window groups never get cut off at a corner. The Main Library's east front:
+
+```jsonc
+"facade": {
+  "bay": 6.4, "wall": "flemish", "color": "#9b5d4c", "stone": "#e3dccd", "frame": "#f3f1eb",
+  "floors": [
+    { "h": 5.0, "win": "rect", "w": 1.7, "wh": 2.5, "sill": 1.3, "panes": [3, 4], "head": "keystone", "band": 0.35 },
+    { "h": 8.0, "win": "arch", "w": 2.2, "wh": 5.4, "sill": 1.3, "panes": [4, 6], "head": "voussoir" },
+    { "h": 2.5, "win": "none" }
+  ]
+}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `wall`, `color` | Masonry: `brick`, `flemish` (Flemish bond), `rough` (rock-faced stone), `ashlar`, `terracotta` or `plain`, and its color. A floor can change both |
+| `stone`, `frame` | Trim color (heads, sills, bands) and window frame color |
+| `bays` | Bays in the texture, 4 unless set. Use 1 for a one-off front, such as a gable's entrance pavilion |
+| `h`, `win` | Floor height; window kind `rect`, `arch` (round head), `seg` (segmental head) or `none` |
+| `n`, `w`, `wh`, `gap`, `sill` | Windows per bay, their width and height, the gap between them, and the sill height above the floor |
+| `head` | `keystone`, `stone`, `brick`, `cornice`, `surround`, `hood`, `voussoir`, `brickArch` or `none` |
+| `panes` | Panes across and down |
+| `hood`, `spandrel`, `pilasters` | A relieving arch over each window group; a panel from the window heads up to the next floor's sills (`spandrelUp`, m); piers between bays |
+| `band`, `sillBand`, `panel` | A belt course at the floor's top (its height in m) or at its sills; on a `none` floor, a recessed panel `[w, h]` |
+
+A gable's `facade` gives a projecting front (`proud` > 0.2) its own recipe. With `"wall": "front"` the gable itself is built of that recipe's masonry. An `arch` with `"proud"` stands on such a front.
 
 ## Deploying
 
@@ -158,7 +188,7 @@ Any key named `note` is ignored, so place files can say where a value came from.
 - **Live load speed** depends on the free public Overpass servers. To hit the 10 s goal: put a small caching proxy in front of Overpass, self-host Overpass, or move to vector tiles (M4).
 - **Heights are approximate.** Most campus buildings use the default. Landmark heights in the place file are estimates from photos and published figures, such as Altgeld Hall's 132 ft tower, not measurements.
 - **Buildings without a look are generic.** Their style comes from tags and a stable random choice, so they look plausible but not exact. Complex footprints get flatter hipped roofs, because the roof is made by insetting the outline.
-- **Landmark looks are simplified.** For example, Lincoln Hall's terra cotta panels and grouped bay windows aren't modeled, and window layouts are regular rather than copied from each facade. The sculpture on the Bardeen Quad lawn isn't modeled.
+- **Landmark looks are simplified.** A researched facade repeats one bay pattern around the whole building, so a side that really differs (a blank wall, a wing of another date) only changes if its side is described separately. Carvings and inscriptions are plain panels, and buildings without a recipe still use their style's shared windows. The sculpture on the Bardeen Quad lawn isn't modeled.
 - **Creeks are approximate.** The terrace widths vary smoothly rather than following the real walls, and the creek's walkways and steps down to the water aren't modeled. You can't walk into a channel.
 - **Storefronts** are placed from shop points, so a shop mapped far from its building, or inside a mall, gets no storefront. Sign colours are generic.
 - **Weather is a mood, not a forecast.** Live weather comes from a weather model for the area's center, not a local station. Snow depth isn't modeled: lying snow is either there or not. Wet paving gets a soft sheen of the sky colour, not true reflections. Trees keep their leaves in winter, except Painterly's broadleaf trees under snow.

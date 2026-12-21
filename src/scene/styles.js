@@ -63,6 +63,8 @@ export const STYLES = {
     brush: 0,
     aerial: 0,
     exposure: 1,
+    sheen: 1,
+    toneMapping: 'photo', // see PHOTO_TONE_MAPPING
     shadowRadius: 2.5,
     post: null,
     palette: null,
@@ -117,6 +119,33 @@ export const STYLES = {
 
 export const STYLE_IDS = Object.keys(STYLES);
 
+// Realistic's tone mapping: Khronos PBR Neutral (what the painted styles use) with a fifth of its
+// black offset. The full offset subtracts about the smallest colour channel from dark colours,
+// which strips the blue out of brick, roofs and lawns: shaded brick came out near-pure dark red
+// (saturation 0.9, against 0.3 to 0.5 in photos of the Quad). The highlight roll-off is unchanged.
+const PHOTO_TONE_MAPPING = /* glsl */ `vec3 CustomToneMapping( vec3 color ) {
+	const float StartCompression = 0.8 - 0.04;
+	const float Desaturation = 0.15;
+	color *= toneMappingExposure;
+	float x = min( color.r, min( color.g, color.b ) );
+	float offset = 0.2 * ( x < 0.08 ? x - 6.25 * x * x : 0.04 );
+	color -= offset;
+	float peak = max( color.r, max( color.g, color.b ) );
+	if ( peak < StartCompression ) return color;
+	float d = 1. - StartCompression;
+	float newPeak = 1. - d * d / ( peak + d - StartCompression );
+	color *= newPeak / peak;
+	float g = 1. - 1. / ( Desaturation * ( peak - newPeak ) + 1. );
+	return mix( color, vec3( newPeak ), g );
+}`;
+const STOCK_CUSTOM = 'vec3 CustomToneMapping( vec3 color ) { return color; }';
+if (THREE.ShaderChunk.tonemapping_pars_fragment.includes(STOCK_CUSTOM)) {
+  THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace(STOCK_CUSTOM, PHOTO_TONE_MAPPING);
+}
+
+/** The renderer tone mapping for a style: 'photo' (Realistic) or Khronos Neutral. */
+export const toneMappingFor = (style) => (style.toneMapping === 'photo' ? THREE.CustomToneMapping : THREE.NeutralToneMapping);
+
 /** Earlier versions saved these style names. */
 const RENAMED = { anime: 'painterly', toy: 'lifesim' };
 
@@ -155,6 +184,7 @@ export const styleUniforms = {
   uLeafPush: { value: 0 }, // 1 stops leaf cards shadowing themselves (trees.js)
   uBrush: { value: 0 }, // low-frequency colour variation, so surfaces look brushed
   uAerial: { value: 0 }, // distance takes saturation out and pulls colours toward the sky
+  uSheen: { value: 0 }, // sky reflected in roofs seen at a grazing angle (buildings.js); Realistic only
   uStyleNoise: { value: null }, // tiling noise for the brush (set once by main.js)
 };
 
@@ -276,4 +306,5 @@ export function setStyleUniforms(style) {
   styleUniforms.uLeafPush.value = style.textures === 'clean' ? 1 : 0;
   styleUniforms.uBrush.value = style.brush || 0;
   styleUniforms.uAerial.value = style.aerial || 0;
+  styleUniforms.uSheen.value = style.sheen || 0;
 }

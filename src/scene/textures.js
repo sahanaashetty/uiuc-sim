@@ -75,7 +75,7 @@ function shade(hex, k) {
 }
 
 // Masonry styles also get a window-free map for towers, gables, chimneys and piers.
-const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble', 'diaper', 'graingerBase', 'brickPier']);
+export const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble', 'diaper', 'graingerBase', 'brickPier']);
 let noWindows = false;
 // The painted looks (Painterly, Life-sim) use "clean" painted textures: flat wall colour with a hint of
 // brick or stone, bright glass with a highlight streak, and no per-brick noise or blinds.
@@ -167,7 +167,7 @@ function brickWall(g, base, r) {
 
 const DRAW = {
   brick(g, spec, r, lit, emissive) {
-    brickWall(g, '#8f4632', r);
+    brickWall(g, '#8e5544', r);
     classicWindows(g, spec, r, lit, emissive, '#e9e3d4', '#ddd2bb');
   },
   buff(g, spec, r, lit, emissive) {
@@ -380,7 +380,7 @@ function sash(g, wx, wy, ww, wh, frame, cols, rows) {
 
 Object.assign(DRAW, {
   georgian(g, spec, r, lit, emissive) {
-    flemishWall(g, '#a8553c', r);
+    flemishWall(g, '#a2604c', r);
     eachCell((x, y, cw, ch) => {
       const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.3, 2.4, 0.85);
       g.fillStyle = '#e9e4d8';
@@ -399,7 +399,7 @@ Object.assign(DRAW, {
     });
   },
   classical(g, spec, r, lit, emissive) {
-    brickWall(g, '#8e4434', r);
+    brickWall(g, '#965d4f', r);
     eachCell((x, y, cw, ch) => {
       const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.5, 2.55, 0.95);
       g.fillStyle = '#dcd5c5';
@@ -442,7 +442,7 @@ Object.assign(DRAW, {
     });
   },
   victorian(g, spec, r, lit, emissive) {
-    brickWall(g, '#a84a3a', r);
+    brickWall(g, '#a65a48', r);
     eachCell((x, y, cw, ch) => {
       const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.15, 2.45, 0.9);
       const rise = ww * 0.22;
@@ -726,6 +726,341 @@ export function makeFacadeTextures(anisotropy = 4, scale = 1, { look = 'detailed
   return out;
 }
 
+// ---------- researched facades (place-file recipes) ----------
+//
+// A place file can describe one building's walls floor by floor, from photos of it:
+//   { bay: 6, wall: 'flemish', color: '#9a5a48', stone: '#ddd5c4', frame: '#f3f1eb',
+//     floors: [{ h: 4.6, win: 'rect', w: 1.5, wh: 2.3, sill: 1.1, panes: [3, 3], head: 'keystone' }, ...] }
+// bay is the window spacing (m); floors run bottom to top and are scaled to fit the wall. A floor
+// can change the masonry (wall, color), group n windows a gap apart in each bay, put a relieving
+// arch over the group (hood), a panel from the windows' heads to the floor above (spandrel), a belt
+// course at its top (band, m) or at its sills (sillBand), or have no windows (win: 'none', with an
+// optional recessed panel: { panel: [w, h] }). Window kinds: 'rect', 'arch' (round head), 'seg'
+// (segmental head). Heads: 'keystone' (splayed stone lintel), 'stone' (lintel), 'brick' (soldier
+// course), 'cornice' (stone surround with a cornice), 'hood' (arched hood moulding), 'voussoir'
+// (stone arch ring), 'none'. Each recipe gets its own texture, at true scale, `bays` bays wide (4 unless
+// set: a one-off front such as an entrance pavilion can use 1).
+
+export const RECIPE_BAYS = 4;
+/** How many bays a recipe's texture holds: `bays` (e.g. 1 for a one-off entrance front), else RECIPE_BAYS. */
+export const recipeBays = (recipe) => recipe.bays ?? RECIPE_BAYS;
+const RECIPE_CLASS = { brick: 'brick', flemish: 'brick', rough: 'stone', ashlar: 'stone', terracotta: 'stone', plain: 'concrete' };
+/** The palette class (styles.js) of a recipe's main wall. */
+export const recipeClass = (recipe) => RECIPE_CLASS[recipe.wall || 'brick'] || 'brick';
+/** A recipe's floors added up (m): the height its texture covers. */
+export const recipeHeight = (recipe) => (recipe.floors || []).reduce((s, f) => s + (f.h ?? 3.6), 0) || 4;
+
+/** Fills a rectangle (px) with masonry drawn at k px per metre, courses counted up from its bottom. */
+function masonryFill(g, kind, base, x, y, w, h, k, r) {
+  g.save();
+  g.beginPath();
+  g.rect(x, y, w, h);
+  g.clip();
+  const bottom = y + h;
+  if (clean) {
+    // Flat colour with faint joints, like the painted styles' other walls.
+    g.fillStyle = base;
+    g.fillRect(x, y, w, h);
+    const course = (kind === 'brick' || kind === 'flemish' ? 0.3 : 0.5) * k;
+    g.fillStyle = 'rgba(60,30,20,.07)';
+    for (let yy = bottom - course; yy > y; yy -= course) g.fillRect(x, yy, w, Math.max(0.6, 0.015 * k));
+    g.restore();
+    return;
+  }
+  if (kind === 'brick' || kind === 'flemish') {
+    const course = 0.076 * k, len = 0.228 * k, hd = 0.114 * k, joint = Math.max(0.5, 0.011 * k);
+    g.fillStyle = shade(base, 0.78);
+    g.fillRect(x, y, w, h);
+    for (let row = 0, yy = bottom - course; yy > y - course; row++, yy -= course) {
+      let xx = x - (row % 2 ? (kind === 'flemish' ? (len + hd) / 2 : len / 2) : 0) - r() * 0.02 * k;
+      for (let j = 0; xx < x + w; j++) {
+        const header = kind === 'flemish' && j % 2 === 1;
+        const bw = header ? hd : len;
+        // Most bricks near the base colour; a few darker (over-fired) or lighter ones.
+        const v = r();
+        const kk = (header ? 0.84 : 0.93) + (v < 0.08 ? -0.14 : v > 0.94 ? 0.1 : 0) + r() * 0.12;
+        g.fillStyle = shade(base, kk);
+        g.fillRect(xx + joint / 2, yy + joint / 2, bw - joint, course - joint);
+        xx += bw;
+      }
+    }
+  } else if (kind === 'rough' || kind === 'ashlar' || kind === 'terracotta') {
+    const rough = kind === 'rough';
+    const course = (rough ? 0.42 : kind === 'ashlar' ? 0.55 : 0.46) * k;
+    const [minL, maxL] = rough ? [0.55, 1.3] : kind === 'ashlar' ? [0.9, 1.4] : [0.7, 0.95];
+    g.fillStyle = shade(base, rough ? 0.55 : 0.8);
+    g.fillRect(x, y, w, h);
+    for (let row = 0, yy = bottom; yy > y; row++) {
+      const ch = rough ? course * (0.75 + r() * 0.5) : course;
+      const top = yy - ch;
+      let xx = x - r() * maxL * k;
+      while (xx < x + w) {
+        const bw = (minL + r() * (maxL - minL)) * k;
+        const kk = rough ? 0.84 + r() * 0.3 : kind === 'ashlar' ? 0.93 + r() * 0.1 : 0.96 + r() * 0.05;
+        const jt = rough ? 0.02 * k : 0.008 * k;
+        g.fillStyle = shade(base, kk);
+        g.fillRect(xx + jt, top + jt, bw - 2 * jt, ch - 2 * jt);
+        if (rough) {
+          // Rock face: a lit top-left edge, a shadowed lower edge and a pitted face.
+          g.fillStyle = 'rgba(255,248,235,.2)';
+          g.fillRect(xx + jt, top + jt, bw - 2 * jt, 0.04 * k);
+          g.fillStyle = 'rgba(0,0,0,.3)';
+          g.fillRect(xx + jt, yy - jt - 0.05 * k, bw - 2 * jt, 0.05 * k);
+          for (let i = 0; i < (bw * ch) / (k * k) * 60; i++) {
+            g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,.15)' : 'rgba(255,250,240,.12)';
+            g.fillRect(xx + r() * bw, top + r() * ch, 0.02 * k + r() * 0.05 * k, 0.02 * k + r() * 0.04 * k);
+          }
+        } else if (kind === 'terracotta') {
+          g.fillStyle = 'rgba(255,255,255,.18)'; // glaze sheen
+          g.fillRect(xx + jt, top + jt, bw - 2 * jt, 0.05 * k);
+        }
+        xx += bw;
+      }
+      yy = top;
+    }
+  } else {
+    g.fillStyle = base;
+    g.fillRect(x, y, w, h);
+    for (let i = 0; i < (w * h) / 40; i++) {
+      g.fillStyle = r() < 0.5 ? 'rgba(0,0,0,.05)' : 'rgba(255,255,255,.05)';
+      g.fillRect(x + r() * w, y + r() * h, 1 + r() * 2, 1 + r() * 2);
+    }
+  }
+  g.restore();
+}
+
+/** Traces a window outline: a rectangle, or one with a round or segmental head `rise` px tall. */
+function openingPath(g, x, y, w, h, rise) {
+  if (rise > 0.5) archPath(g, x, y, w, h, rise);
+  else {
+    g.beginPath();
+    g.rect(x, y, w, h);
+  }
+}
+
+/** One window of a recipe floor: head or surround, reveal, glass, frame and panes, sill. px, top-left (x, y). */
+function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
+  const kind = f.win || 'rect';
+  const rise = kind === 'arch' ? w / 2 : kind === 'seg' ? w * 0.2 : 0;
+  const stone = f.stone || R.stone || '#ddd5c4';
+  const frame = f.frame || R.frame || '#f1eee6';
+  const head = f.head ?? (kind === 'arch' ? 'voussoir' : 'stone');
+  const m = 0.14 * k;
+  if (head === 'surround' || head === 'cornice') {
+    g.fillStyle = stone;
+    openingPath(g, x - m, y - m, w + 2 * m, h + m, rise ? rise + m : 0);
+    g.fill();
+    if (head === 'cornice') g.fillRect(x - m * 1.6, y - m - 0.16 * k, w + m * 3.2, 0.16 * k);
+  } else if (head === 'keystone' && !rise) {
+    g.fillStyle = stone;
+    g.beginPath();
+    g.moveTo(x - 0.16 * k, y - 0.3 * k);
+    g.lineTo(x + w + 0.16 * k, y - 0.3 * k);
+    g.lineTo(x + w + 0.05 * k, y);
+    g.lineTo(x - 0.05 * k, y);
+    g.closePath();
+    g.fill();
+    g.fillStyle = shade(stone, 1.05);
+    g.fillRect(x + w / 2 - 0.11 * k, y - 0.36 * k, 0.22 * k, 0.36 * k);
+  } else if (head === 'stone' && !rise) {
+    g.fillStyle = stone;
+    g.fillRect(x - 0.12 * k, y - 0.28 * k, w + 0.24 * k, 0.28 * k);
+  } else if (head === 'brick' && !rise) {
+    g.fillStyle = shade(f.color || R.color || '#965d4f', 0.78);
+    g.fillRect(x - 0.05 * k, y - 0.24 * k, w + 0.1 * k, 0.24 * k);
+    g.fillStyle = 'rgba(232,224,206,.25)';
+    for (let xx = x; xx < x + w; xx += 0.076 * k) g.fillRect(xx, y - 0.24 * k, Math.max(0.5, 0.01 * k), 0.24 * k);
+  } else if (head === 'hood' || (rise && head === 'voussoir') || (rise && head === 'keystone')) {
+    // A stone ring around the head (hood moulding, or a ring of voussoirs with a keystone).
+    const ring = head === 'hood' ? 0.13 * k : 0.34 * k;
+    g.fillStyle = stone;
+    archPath(g, x - ring, y - ring, w + 2 * ring, (rise || 0.2 * w) + ring + 0.05 * k, (rise || 0.2 * w) + ring);
+    g.fill();
+    if (head !== 'hood') {
+      g.fillStyle = shade(stone, 1.06);
+      g.fillRect(x + w / 2 - 0.12 * k, y - ring - 0.08 * k, 0.24 * k, ring + 0.2 * k);
+    }
+  } else if (head === 'brickArch' && rise) {
+    const ring = 0.23 * k;
+    g.fillStyle = shade(f.color || R.color || '#965d4f', 0.8);
+    archPath(g, x - ring, y - ring, w + 2 * ring, rise + ring + 0.05 * k, rise + ring);
+    g.fill();
+  }
+  // Reveal shadow, then the glass, clipped to the opening.
+  g.fillStyle = 'rgba(30,20,15,.55)';
+  openingPath(g, x - 0.05 * k, y - 0.05 * k, w + 0.1 * k, h + 0.1 * k, rise ? rise + 0.05 * k : 0);
+  g.fill();
+  g.save();
+  openingPath(g, x, y, w, h, rise);
+  g.clip();
+  if (f.tint || R.tint) {
+    const grad = g.createLinearGradient(0, y, 0, y + h);
+    grad.addColorStop(0, shade(f.tint || R.tint, clean ? 1.25 : 1.05));
+    grad.addColorStop(1, shade(f.tint || R.tint, clean ? 0.8 : 0.55));
+    g.fillStyle = grad;
+    g.fillRect(x, y, w, h);
+  } else glass(g, x, y, w, h, r);
+  if (!clean) {
+    // The sky reflected in the upper panes.
+    const sky = g.createLinearGradient(x, y, x + w * 0.4, y + h);
+    sky.addColorStop(0, 'rgba(205,220,235,.32)');
+    sky.addColorStop(0.55, 'rgba(205,220,235,.08)');
+    sky.addColorStop(1, 'rgba(205,220,235,0)');
+    g.fillStyle = sky;
+    g.fillRect(x, y, w, h);
+  }
+  // Frame and panes.
+  const [cols, rows] = f.panes || R.panes || [2, 2];
+  const bar = Math.max(1, 0.05 * k);
+  g.fillStyle = frame;
+  for (let c = 1; c < cols; c++) g.fillRect(x + (c * w) / cols - bar / 2, y, bar, h);
+  const body = h - rise; // panes below the head
+  for (let q = 1; q < rows; q++) g.fillRect(x, y + rise + (q * body) / rows - bar / 2, w, bar);
+  if (rise) g.fillRect(x, y + rise - bar, w, bar * 1.6); // transom at the springing line
+  if (rows >= 2 && rows % 2 === 0 && f.sash !== false) g.fillRect(x, y + rise + body / 2 - bar, w, bar * 2); // meeting rail
+  g.strokeStyle = frame;
+  g.lineWidth = Math.max(1.5, 0.16 * k); // half of it shows inside the clip
+  openingPath(g, x, y, w, h, rise);
+  g.stroke();
+  g.restore();
+  if (f.sillColor !== 'none') {
+    g.fillStyle = f.sillColor || stone;
+    g.fillRect(x - 0.1 * k, y + h, w + 0.2 * k, 0.12 * k);
+  }
+  emit(x, y + rise * 0.6, w, h - rise * 0.6);
+}
+
+/**
+ * Draws a recipe on a canvas: walls, belts and windows. kx, ky: px per metre. emit(x, y, w, h) is
+ * called for each window, in this canvas's px; onBase() once the bare main wall is down.
+ */
+function drawRecipe(g, R, W, H, kx, ky, r, emit, onBase) {
+  const k = (kx + ky) / 2;
+  const nb = recipeBays(R);
+  const floors = R.floors || [];
+  const wall = R.wall || 'brick';
+  const color = R.color || '#965d4f';
+  const stone = R.stone || '#ddd5c4';
+  const bay = (R.bay ?? 4) * kx;
+  masonryFill(g, wall, color, 0, 0, W, H, k, r);
+  onBase?.(); // e.g. copy the bare wall for masonry features, before the windows go on
+  let yb = H; // bottom of the floor, px from the canvas top
+  for (const f of floors) {
+    const fh = (f.h ?? 3.6) * ky;
+    const yt = yb - fh;
+    if (f.wall || f.color) masonryFill(g, f.wall || wall, f.color || color, 0, yt, W, fh, k, r);
+    if (f.pilasters) {
+      // Piers between bays, standing slightly proud: a lit and a shadowed edge.
+      const pw = f.pilasters * kx;
+      for (let b = 0; b <= nb; b++) {
+        const px = b * bay - pw / 2;
+        g.fillStyle = 'rgba(255,245,230,.10)';
+        g.fillRect(px, yt, pw, fh);
+        g.fillStyle = 'rgba(0,0,0,.18)';
+        g.fillRect(px + pw - 0.05 * kx, yt, 0.05 * kx, fh);
+      }
+    }
+    const win = f.win || 'rect';
+    const n = Math.max(1, f.n ?? 1);
+    const ww = (f.w ?? 1.3) * kx;
+    const wh = (f.wh ?? 2.2) * ky;
+    const gap = (f.gap ?? 0.35) * kx;
+    const sill = (f.sill ?? 0.9) * ky;
+    const groupW = n * ww + (n - 1) * gap;
+    for (let b = 0; b < nb; b++) {
+      const xc = (b + 0.5) * bay;
+      const x0 = xc - groupW / 2;
+      const top = yb - sill - wh;
+      if (f.spandrel) {
+        // A panel from the head of the windows up to the next floor's sills (e.g. terra cotta).
+        g.fillStyle = f.spandrel;
+        const sy = yt - (f.spandrelUp ?? 0) * ky;
+        g.fillRect(x0 - 0.1 * kx, sy, groupW + 0.2 * kx, top - sy - 0.04 * ky);
+        g.strokeStyle = 'rgba(0,0,0,.18)';
+        g.lineWidth = Math.max(1, 0.03 * k);
+        g.strokeRect(x0 + 0.05 * kx, sy + 0.12 * ky, groupW - 0.1 * kx, top - sy - 0.3 * ky);
+      }
+      if (win === 'none') {
+        if (f.panel) {
+          const [pw, ph] = f.panel;
+          const px = xc - (pw * kx) / 2, py = yb - sill - ph * ky;
+          g.fillStyle = f.panelColor || stone;
+          g.fillRect(px, py, pw * kx, ph * ky);
+          g.strokeStyle = 'rgba(0,0,0,.2)';
+          g.lineWidth = Math.max(1, 0.04 * k);
+          g.strokeRect(px + 0.1 * kx, py + 0.1 * ky, pw * kx - 0.2 * kx, ph * ky - 0.2 * ky);
+        }
+        continue;
+      }
+      if (f.hood) {
+        // A relieving arch over the whole group (Romanesque), in stone or darker brick.
+        const ring = 0.32 * k, over = 0.3 * kx;
+        const aw = groupW + 2 * over;
+        g.fillStyle = f.hood === 'brick' ? shade(f.color || color, 0.78) : f.hood === true ? stone : f.hood;
+        archPath(g, x0 - over - ring, top - aw / 2 - ring, aw + 2 * ring, aw / 2 + ring + 0.3 * ky, aw / 2 + ring);
+        g.fill();
+        g.fillStyle = f.tympanum || shade(f.color || color, 0.92);
+        archPath(g, x0 - over, top - aw / 2, aw, aw / 2 + 0.3 * ky, aw / 2);
+        g.fill();
+      }
+      for (let j = 0; j < n; j++) recipeWindow(g, f, R, x0 + j * (ww + gap), top, ww, wh, k, r, emit);
+    }
+    if (f.sillBand) {
+      g.fillStyle = typeof f.sillBand === 'string' ? f.sillBand : stone;
+      g.fillRect(0, yb - sill, W, 0.16 * ky);
+    }
+    if (f.band) {
+      const bh = f.band * ky;
+      g.fillStyle = f.bandColor || stone;
+      g.fillRect(0, yt, W, bh);
+      g.fillStyle = 'rgba(0,0,0,.2)';
+      g.fillRect(0, yt + bh, W, Math.max(1, 0.04 * ky)); // its shadow on the wall
+    }
+    yb = yt;
+  }
+}
+
+/**
+ * { map, emissiveMap, plainMap, spec } for a facade recipe: recipeBays() bays wide, all of its
+ * floors tall, at ppm px per metre (the emissive map at half that).
+ */
+export function makeRecipeTextures(recipe, { anisotropy = 4, ppm = 40, look = 'detailed', seed = 1 } = {}) {
+  clean = look === 'clean';
+  const Hm = recipeHeight(recipe);
+  const Wm = (recipe.bay ?? 4) * recipeBays(recipe);
+  const W = Math.round(Wm * ppm), H = Math.round(Hm * ppm);
+  const [c, g] = canvas(W, H);
+  const [ec, eg] = canvas(Math.round(W / 2), Math.round(H / 2));
+  eg.fillStyle = '#000';
+  eg.fillRect(0, 0, ec.width, ec.height);
+  const litRand = rng(seed * 104729);
+  const emit = (x, y, w, h) => {
+    if (litRand() > 0.38) return;
+    const [ex, ey, ew, eh] = [x / 2, y / 2, w / 2, h / 2];
+    const k = 0.55 + litRand() * 0.45;
+    const [Rr, Gg, Bb] = litRand() < 0.25 ? [205, 220, 235] : [255, 206, 140];
+    const grad = eg.createLinearGradient(0, ey, 0, ey + eh);
+    grad.addColorStop(0, `rgb(${Math.round(Rr * k)},${Math.round(Gg * k)},${Math.round(Bb * k)})`);
+    grad.addColorStop(1, `rgb(${Math.round(Rr * k * 0.55)},${Math.round(Gg * k * 0.55)},${Math.round(Bb * k * 0.55)})`);
+    eg.fillStyle = grad;
+    eg.fillRect(ex + 0.5, ey + 0.5, ew - 1, eh - 1);
+    if (litRand() < 0.4) {
+      eg.fillStyle = `rgba(0,0,0,${0.35 + litRand() * 0.3})`;
+      eg.fillRect(ex + 0.5, ey + 0.5, ew - 1, (eh - 1) * (0.2 + litRand() * 0.4));
+    }
+  };
+  const [pc, pg] = canvas(W, H);
+  drawRecipe(g, recipe, W, H, W / Wm, H / Hm, rng(seed * 7919), emit, () => pg.drawImage(c, 0, 0));
+  const out = { map: new THREE.CanvasTexture(c), emissiveMap: new THREE.CanvasTexture(ec), plainMap: new THREE.CanvasTexture(pc) };
+  for (const t of Object.values(out)) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = anisotropy;
+  }
+  clean = false;
+  return { ...out, spec: { bay: recipe.bay ?? 4, H: Hm, recipe } };
+}
+
 /** Leaf-cluster sprite (light, slightly green; trees tint it per instance). */
 export function makeLeafTexture(kind = 'broad', { look = 'detailed' } = {}) {
   const S = 256;
@@ -977,12 +1312,12 @@ export function makeRoofTextures(anisotropy = 4, { look = 'detailed' } = {}) {
       let x = row % 2 ? -11 : 0;
       while (x < S) {
         const w = 18 + r() * 10;
-        const l = 0.72 + r() * 0.24;
-        g.fillStyle = `rgb(${Math.round(225 * l)},${Math.round(225 * l)},${Math.round(222 * l)})`;
+        const l = 0.8 + r() * 0.2;
+        g.fillStyle = `rgb(${Math.round(232 * l)},${Math.round(232 * l)},${Math.round(229 * l)})`;
         g.fillRect(x, y, w - 1.2, rowH);
         x += w;
       }
-      g.fillStyle = 'rgba(25,25,25,.35)'; // shadow under each course
+      g.fillStyle = 'rgba(25,25,25,.28)'; // shadow under each course
       g.fillRect(0, y + rowH - 2, S, 2);
     }
     out.shingle = c;

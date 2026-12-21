@@ -119,9 +119,11 @@ export function buildingHeights(tags, override) {
 // belts [heights], quoins, eave {overhang, h, color}, cornice, floors, wallTop,
 // roof (shape), roofH, run, roofColor, dormers {spacing, w, h, color, style},
 // chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...],
-// sides {N|E|S|W: wall style for walls facing that way}, roofMaterial ('metal' for standing seam),
-// parapet (false: flat roof flush with the wall top, for stacked parts).
-const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features', 'sides', 'roofMaterial', 'parapet'];
+// sides {N|E|S|W: wall style, or a facade recipe, for walls facing that way}, roofMaterial ('metal'
+// for standing seam), parapet (false: flat roof flush with the wall top, for stacked parts), and
+// facade: a recipe for the walls floor by floor (window spacing, masonry, each floor's windows; see
+// textures.js), drawn as the building's own texture.
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features', 'sides', 'roofMaterial', 'parapet', 'facade'];
 
 /** The look for one building: place-wide defaults for its type, then its own override. */
 function lookFor(override, typeDefault, tags) {

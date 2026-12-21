@@ -8,8 +8,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
-import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures, averageColor } from './textures.js';
-import { tintFor } from './styles.js';
+import {
+  FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays,
+  makeFacadeTextures, makeRoofTextures, makeRecipeTextures, recipeClass, averageColor,
+} from './textures.js';
+import { tintFor, styleUniforms } from './styles.js';
 import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney, sideOf } from './features.js';
 
 const col = (hex) => new THREE.Color(hex);
@@ -72,15 +75,16 @@ function roofColour(b, shape, r) {
     const base = x < 0.4 ? '#c4c3bd' : x < 0.75 ? '#9a968f' : '#6a6d70';
     return col(base).multiplyScalar(0.94 + r() * 0.1);
   }
-  if (HOUSE_USES.has(b.use || '')) return col(['#6b6259', '#5d6068', '#7a5a4c', '#67635c'][Math.floor(x * 4)]);
-  return col(x < 0.15 ? '#8a5a48' : x < 0.6 ? '#62676d' : '#575b60');
+  if (HOUSE_USES.has(b.use || '')) return col(['#7a7168', '#6c6f77', '#86665a', '#77736b'][Math.floor(x * 4)]);
+  return col(x < 0.15 ? '#94634f' : x < 0.6 ? '#71767c' : '#676b71');
 }
 
-function wallTint(b, style, r) {
+function wallTint(b, style, r, researched = false) {
   const k = 0.92 + r() * 0.14;
   const c = new THREE.Color(k, k * (0.985 + r() * 0.02), k * (0.96 + r() * 0.05));
+  if (researched) c.lerp(new THREE.Color(1, 1, 1), 0.75); // a recipe's colours are already the building's own
   if (b.look?.tint) return c.lerp(new THREE.Color(1, 1, 1), 0.7).multiply(col(b.look.tint));
-  if (b.col && !NO_TINT.has(style)) c.multiply(col(b.col).lerp(new THREE.Color(1, 1, 1), 0.35));
+  if (b.col && !researched && !NO_TINT.has(style)) c.multiply(col(b.col).lerp(new THREE.Color(1, 1, 1), 0.35));
   return c;
 }
 
@@ -115,6 +119,35 @@ function textureAverage(tex, region) {
   return tex.userData.avg;
 }
 
+/**
+ * Roofs seen from the street reflect the sky: slate, tile and metal are smooth enough that at a
+ * grazing angle they take on the sky's colour (Fresnel). Without it, slopes facing away from the
+ * sun came out near-black, where photos of the Quad show them light grey. `k` is how glossy the
+ * material is; styles.js's uSheen turns it on (Realistic only). The sky is the fog's horizon colour.
+ */
+function withSheen(mat, k) {
+  const gloss = { value: k }; // per material, so all roofs share one shader program
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSheen = styleUniforms.uSheen;
+    shader.uniforms.uGloss = gloss;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uSheen;\nuniform float uGloss;')
+      .replace(
+        '#include <opaque_fragment>',
+        `#ifdef USE_FOG
+	if ( uSheen > 0.0 ) {
+		float cosV = clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 );
+		float fres = 0.04 + 0.96 * pow( 1.0 - cosV, 5.0 );
+		outgoingLight = mix( outgoingLight, fogColor, clamp( fres * uSheen * uGloss, 0.0, 0.6 ) );
+	}
+#endif
+#include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'roofSheen';
+  return mat;
+}
+
 /** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles }. */
 export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
   const scale = quality === 'high' ? 2 : 1;
@@ -122,19 +155,30 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   const roofTex = makeRoofTextures(anisotropy, { look });
   const roofs = { flat: new GeoBuilder(), pitched: new GeoBuilder(), metal: new GeoBuilder() };
   const roofMats = {
-    flat: new THREE.MeshLambertMaterial({ map: roofTex.flat, vertexColors: true }),
-    pitched: new THREE.MeshLambertMaterial({ map: roofTex.shingle, vertexColors: true }),
-    metal: new THREE.MeshLambertMaterial({ map: roofTex.metal, vertexColors: true }),
+    flat: withSheen(new THREE.MeshLambertMaterial({ map: roofTex.flat, vertexColors: true }), 0.5),
+    pitched: withSheen(new THREE.MeshLambertMaterial({ map: roofTex.shingle, vertexColors: true }), 1),
+    metal: withSheen(new THREE.MeshLambertMaterial({ map: roofTex.metal, vertexColors: true }), 1.6),
   };
   const facadeB = {};
   const masonryB = {};
+  // Facade specs by style: the shared styles, plus one 'recipe:<id>' per building whose place
+  // file describes its walls floor by floor (textures.js).
+  const specs = { ...FACADES };
   const B = {
     plain: new GeoBuilder(),
     roofs,
     circles: [],
+    specs,
     facade: (style) => (facadeB[style] ||= new GeoBuilder()),
-    masonry: (style) => (masonryB[textures[style]?.plainMap ? style : 'brick'] ||= new GeoBuilder()),
+    masonry: (style) => (masonryB[MASONRY.has(style) || specs[style]?.recipe ? style : 'brick'] ||= new GeoBuilder()),
+    recipe(id, recipe) {
+      const key = `recipe:${id}`;
+      specs[key] ||= { bay: recipe.bay ?? 4, recipe, seed: Object.keys(specs).length };
+      return key;
+    },
   };
+  const ppm = quality === 'high' ? 40 : 20; // recipe texture resolution, px per metre
+  const recipeTextures = (key, lookName) => makeRecipeTextures(specs[key].recipe, { anisotropy, ppm, look: lookName, seed: specs[key].seed });
 
   const visible = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
   for (const b of visible) {
@@ -145,6 +189,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     }
   }
   addDoors(area.doors || [], B.plain);
+  for (const key of Object.keys(specs)) if (specs[key].recipe && (facadeB[key] || masonryB[key])) textures[key] = recipeTextures(key, look);
 
   const group = new THREE.Group();
   group.name = 'buildings';
@@ -190,11 +235,12 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   const setPalette = (p) => {
     palette = p || null;
     const tint = (mat, cls, base) => mat.color.copy(tintFor(palette?.[cls], base.clone().multiply(mat.userData.vAvg || new THREE.Color(1, 1, 1))));
+    const classOf = (style) => (specs[style]?.recipe ? recipeClass(specs[style].recipe) : FACADE_CLASS[style]);
     for (const [style, mat] of Object.entries(facadeMats)) {
-      tint(mat, FACADE_CLASS[style] || 'concrete', textureAverage(mat.map, plainStrip));
+      tint(mat, classOf(style) || 'concrete', textureAverage(mat.map, plainStrip));
       mat.emissive.copy(palette ? tintFor(palette.windows, WARM_WINDOW) : new THREE.Color(1, 1, 1));
     }
-    for (const [style, mat] of Object.entries(masonryMats)) tint(mat, FACADE_CLASS[style] || 'stone', textureAverage(mat.map));
+    for (const [style, mat] of Object.entries(masonryMats)) tint(mat, classOf(style) || 'stone', textureAverage(mat.map));
     for (const [kind, mat] of Object.entries(roofMats)) tint(mat, ROOF_CLASS[kind], textureAverage(mat.map));
     tint(plainMat, 'trim', new THREE.Color(1, 1, 1));
   };
@@ -212,6 +258,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
       current = next;
       const used = new Set([...Object.keys(facadeMats), ...Object.keys(masonryMats)]);
       const tex = makeFacadeTextures(anisotropy, scale, { look: next, only: used });
+      for (const key of used) if (specs[key]?.recipe) tex[key] = recipeTextures(key, next);
       for (const [style, t] of Object.entries(tex)) {
         if (facadeMats[style]) {
           facadeMats[style].map.dispose();
@@ -234,7 +281,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
 }
 
 function addBuilding(b, B) {
-  const { plain, roofs } = B;
+  const { plain, roofs, specs } = B;
   const look = b.look || {};
   const r = rng(hashString(b.id));
   let outer = toPairs(b.outer);
@@ -246,15 +293,17 @@ function addBuilding(b, B) {
   }
   const rings = [outer, ...holes];
   const area = Math.abs(signedArea(outer)) - holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0);
-  const style = look.wall && FACADES[look.wall] ? look.wall : facadeStyle(b, r);
-  const spec = FACADES[style];
+  // A place file's recipe (its walls floor by floor) wins over a named style.
+  const style = look.facade ? B.recipe(b.id, look.facade) : look.wall && FACADES[look.wall] ? look.wall : facadeStyle(b, r);
+  const spec = specs[style];
+  const recipe = spec.recipe || null;
   const min = b.min || 0;
   let shape = look.roof || roofShapeFor(b, area);
   // Pitched roofs over courtyards only when a place file asks for one (the courts stay open as light wells).
   if (holes.length && !look.roof && !/^(flat|skillion|dome|onion|round)$/.test(shape)) shape = 'flat';
   const roofC = roofColour(b, shape, r);
-  const trim = look.trim ? col(look.trim) : col(TRIM[style]).multiplyScalar(0.94 + r() * 0.08);
-  const tint = wallTint(b, style, r);
+  const trim = look.trim ? col(look.trim) : col(TRIM[style] || recipe?.stone || '#e4dccb').multiplyScalar(0.94 + r() * 0.08);
+  const tint = wallTint(b, style, r, !!recipe);
   const neutral = new THREE.Color(0.97, 0.97, 0.97);
 
   // Roof height and where the walls stop.
@@ -291,33 +340,41 @@ function addBuilding(b, B) {
   const tall = wallTop > 6 && !b.canopy;
   let parapet = false;
   let ridgeY = wallTop;
-  const baseH = look.base && wallH > 6 ? Math.min(look.base.h ?? 4.4, wallH - 3) : 0;
+  const baseH = look.base && !recipe && wallH > 6 ? Math.min(look.base.h ?? 4.4, wallH - 3) : 0;
   const baseStyle = baseH ? (FACADES[look.base.wall] ? look.base.wall : 'rubble') : null;
   const facadeOf = (st) => (b.canopy ? plain : B.facade(st));
   const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
   const pitchedB = look.roofMaterial === 'metal' ? roofs.metal : roofs.pitched;
-  /** Wall style for a wall facing outward along n: the look's style for that side, or the building's. */
+  /** Wall style for a wall facing outward along n: the look's style (or recipe) for that side, or the building's. */
   const styleFor = (n) => {
-    const st = look.sides?.[sideOf(n)];
+    const side = sideOf(n);
+    const st = look.sides?.[side];
+    if (st && typeof st === 'object') return B.recipe(`${b.id}:${side}`, st);
     return st && FACADES[st] ? st : style;
   };
 
   // Window floors for the main (above-base) wall, honouring the mapped or researched count.
   const mainY0 = min + baseH;
-  let floorH = spec.floor;
-  if (!b.roofOnly && wallH > 0.2) {
+  let floorH = spec.floor || 4;
+  if (!recipe && !b.roofOnly && wallH > 0.2) {
     const mainH = wallTop - mainY0;
     let floors = Math.max(1, (look.floors || b.floors || 0) - (baseH ? 1 : 0)) || Math.max(1, Math.round(mainH / spec.floor));
     if (!look.floors && (mainH / floors > spec.floor * 1.7 || mainH / floors < spec.floor * 0.55)) floors = Math.max(1, Math.round(mainH / spec.floor));
     floorH = mainH / floors;
   }
   const v = (y) => (y - mainY0) / floorH / FLOORS;
+  // A recipe's texture covers its floors once, from the plinth's top to the cornice (set below).
+  let recipeY0 = mainY0, recipeH = Math.max(1, wallTop - mainY0);
+  const vr = (y) => (y - recipeY0) / recipeH;
+  const vFor = (st) => (specs[st]?.recipe ? vr : v);
+  /** v range of a plain strip of wall (parapets, light wells): any floor of a shared tile, the top of a recipe's. */
+  const plainV = (st, y0, y1) => (specs[st]?.recipe ? [0.985, 0.995] : [v(y0), v(y1)]);
   /**
    * Wall with whole window bays (or plain wall when too short for a window). `acc` is how far
    * along its ring the wall starts, for styles whose pattern runs on around corners.
    */
   const facadeWall = (st, p, q, y0, y1, n, tintC = tint, vf = v, acc = null) => {
-    const sp = FACADES[st];
+    const sp = specs[st];
     const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
     if (sp.continuous && acc != null) {
       const k = 1 / (sp.bay * BAYS);
@@ -330,16 +387,20 @@ function addBuilding(b, B) {
       facadeOf(st).wall(p, q, y0, y1, tintC, n, off, off + len / T, vf(y0), vf(y1));
     } else {
       const bays = Math.max(1, Math.round(len / sp.bay));
-      facadeOf(st).wall(p, q, y0, y1, tintC, n, uOff, uOff + bays / BAYS, vf(y0), vf(y1));
+      const nb = sp.recipe ? recipeBays(sp.recipe) : BAYS; // bays in the texture
+      const u0 = Math.round(uOff * nb) / nb;
+      facadeOf(st).wall(p, q, y0, y1, tintC, n, u0, u0 + bays / nb, vf(y0), vf(y1));
     }
   };
 
   if (!b.roofOnly && wallH > 0.2) {
-    const plinthH = baseH ? 0 : look.plinth ?? 0.85;
+    const plinthH = baseH ? 0 : look.plinth ?? (recipe ? 0 : 0.85);
     const hasPlinth = plinthH > 0 && min < 0.5 && wallH > 4 && !['glass', 'parking', 'industrial'].includes(style);
-    const plinthC = col(look.plinthColor || PLINTH[style]);
+    const plinthC = col(look.plinthColor || PLINTH[style] || '#a9a294');
     const parapetOK = look.parapet !== false;
     const corniceY = tall && flatRoof && !look.eave && parapetOK ? wallTop - 0.55 : wallTop;
+    recipeY0 = min + (hasPlinth ? plinthH : 0);
+    recipeH = Math.max(1, corniceY - recipeY0);
     const baseTint = look.base?.tint ? col(look.base.tint) : neutral;
     const vb = (y) => (y - min) / Math.max(baseH, 0.1) / FLOORS;
 
@@ -367,7 +428,7 @@ function addBuilding(b, B) {
         if (b.canopy) plain.wall(p, q, y0, wallTop, trim, n);
         else {
           const st = styleFor(n);
-          facadeWall(st, p, q, y0, corniceY, n, st === style ? tint : neutral, v, acc);
+          facadeWall(st, p, q, y0, corniceY, n, st === style ? tint : neutral, vFor(st), acc);
         }
         acc += len;
       }
@@ -416,7 +477,7 @@ function addBuilding(b, B) {
           } else {
             plain.wall(ring[i], ring[j], corniceY, corniceY + 0.38, trim, n);
           }
-          B.facade(style).wall(ring[i], ring[j], corniceY + 0.38, capY, tint, n, PLAIN_U[0], PLAIN_U[1], v(corniceY + 0.38), v(capY));
+          B.facade(style).wall(ring[i], ring[j], corniceY + 0.38, capY, tint, n, PLAIN_U[0], PLAIN_U[1], ...plainV(style, corniceY + 0.38, capY));
           if (inner) {
             plain.quad([ring[i][0], capY, ring[i][1]], [ring[j][0], capY, ring[j][1]], [inner[j][0], capY, inner[j][1]], [inner[i][0], capY, inner[i][1]], trim, [0, 1, 0]);
             plain.wall(inner[i], inner[j], wallTop, capY, trim.clone().multiplyScalar(0.85), [-n[0], -n[1]]);
@@ -474,7 +535,7 @@ function addBuilding(b, B) {
     courts.forEach((h) => {
       // Light-well walls up to the flat top of the roof.
       const nh = edgeNormals(h, true);
-      for (let i = 0; i < h.length; i++) B.facade(style).wall(h[i], h[(i + 1) % h.length], wallTop - 0.1, ridgeY, tint, nh[i], PLAIN_U[0], PLAIN_U[1], v(wallTop), v(ridgeY));
+      for (let i = 0; i < h.length; i++) B.facade(style).wall(h[i], h[(i + 1) % h.length], wallTop - 0.1, ridgeY, tint, nh[i], PLAIN_U[0], PLAIN_U[1], ...plainV(style, wallTop, ridgeY));
     });
     if (roofRing !== outer && !courts.length) roofs.flat.cap(rings, wallTop - 0.12, roofC.clone().multiplyScalar(0.7)); // under the simplified roof
     if (eave !== roofRing) addSoffit(plain, roofRing, eave, wallTop - 0.05, trim);
@@ -489,10 +550,12 @@ function addBuilding(b, B) {
     style,
     trim,
     roofC,
-    chimneyStyle: BRICK_STYLES.has(style) ? style : 'brick',
+    chimneyStyle: BRICK_STYLES.has(style) || (recipe && recipeClass(recipe) === 'brick') ? style : 'brick',
+    specOf: (st) => specs[st],
+    recipeStyle: (rec) => B.recipe(`${b.id}:${hashString(JSON.stringify(rec))}`, rec),
     tintOf: (st) => (st === style ? tint : neutral),
     alignYaw: (x, z) => alignYaw(outer, x, z),
-    facadeWall: (st, p, q, y0, y1, n) => facadeWall(st, p, q, y0, y1, n, st === style ? tint : neutral),
+    facadeWall: (st, p, q, y0, y1, n) => facadeWall(st, p, q, y0, y1, n, st === style ? tint : neutral, vFor(st)),
   };
   const info = { outer, wallTop, min, cx, cz, ridgeY, roofH, roofRun: inset ? inset.d + 0.35 : 0, roofRing: inset ? roofRing : null };
   if (look.chimneys?.count && inset) {

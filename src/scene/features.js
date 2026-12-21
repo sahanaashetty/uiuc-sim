@@ -12,14 +12,15 @@
 
 import * as THREE from 'three';
 import { edgeNormals, offsetRing, signedArea } from './geo.js';
-import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS } from './textures.js';
+import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, recipeBays, recipeHeight } from './textures.js';
 
 // Named roof materials a place file can use for roofColor (also used by buildings.js).
 export const ROOF_MATERIALS = {
-  slate: '#5b5f66', 'grey-slate': '#6e7278', 'green-slate': '#7b8c84', 'red-tile': '#b0583c', copper: '#6c9f94',
+  slate: '#6a6d74', 'grey-slate': '#7e8288', 'green-slate': '#8e9d95', 'red-tile': '#b0583c', copper: '#6c9f94',
   tar: '#5d5f61', gravel: '#9a968f', membrane: '#c4c3bd',
 };
 const C = (c) => (c instanceof THREE.Color ? c.clone() : new THREE.Color(ROOF_MATERIALS[c] || c));
+const clone = (c) => c.clone();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const DEG = Math.PI / 180;
 const S2 = Math.SQRT1_2;
@@ -101,14 +102,15 @@ const square = (cx, cz, s, yaw) => rect(cx, cz, s, s, yaw);
 
 // ---------- masonry (window-free textured walls) ----------
 
-function texScale(style) {
-  const sp = FACADES[style] || FACADES.brick;
+function texScale(ctx, style) {
+  const sp = ctx.specOf?.(style) || FACADES[style] || FACADES.brick;
+  if (sp.recipe) return [1 / (sp.bay * recipeBays(sp.recipe)), 1 / recipeHeight(sp.recipe)];
   return [1 / (sp.bay * BAYS), 1 / (sp.floor * FLOORS)];
 }
 
 /** A wall quad on the window-free version of a facade material, textured in metres. */
 export function masonryWall(ctx, style, p, q, y0, y1, n, u0 = 0) {
-  const [su, sv] = texScale(style);
+  const [su, sv] = texScale(ctx, style);
   const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
   ctx.masonry(style).wall(p, q, y0, y1, ctx.tintOf(style), n, u0 * su, (u0 + len) * su, y0 * sv, y1 * sv);
 }
@@ -127,7 +129,7 @@ function masonryPrism(ctx, style, ring, y0, y1, cap) {
 }
 
 function masonryTri(ctx, style, F, pts, n) {
-  const [su, sv] = texScale(style);
+  const [su, sv] = texScale(ctx, style);
   const P = pts.map(([u, y, w]) => F.P(u, y, w));
   const uv = pts.map(([u, y]) => [u * su, y * sv]);
   ctx.masonry(style).tri(P[0], P[1], P[2], ctx.tintOf(style), n, uv[0], uv[1], uv[2]);
@@ -321,8 +323,10 @@ function tower(ctx, spec, info) {
   });
   const roofC = C(spec.roofColor || ctx.roofC);
   if (spec.pinnacles !== false) {
-    const pc = stone.clone().multiplyScalar(0.78);
+    const pc = C(spec.shaftColor || stone.clone().multiplyScalar(0.78));
     for (const [x, z] of ring) {
+      // shafts: round buttresses up each corner from the ground, as on Altgeld's chime tower.
+      if (spec.shafts) ctx.plain.cylinder(x, y0, z, 0.78, 0.72, top - 2.4 - y0, 10, pc, false);
       ctx.plain.cylinder(x, top - 2.4, z, 0.7, 0.6, 3.6, 8, pc);
       ctx.plain.cylinder(x, top + 1.2, z, 0.66, 0, spec.pinnacleH ?? 2.8, 8, C(spec.pinnacleColor || pc));
     }
@@ -421,7 +425,7 @@ function cupola(ctx, spec, info) {
 function gable(ctx, spec, info) {
   const F = placeOnWall(info.outer, spec);
   if (!F) return;
-  const style = spec.wall || ctx.style;
+  const style = spec.wall && spec.wall !== 'front' ? spec.wall : ctx.style;
   const width = Math.min(spec.width ?? 10, F.len);
   const half = width / 2;
   const rise = half * Math.tan((spec.pitch ?? 45) * DEG);
@@ -431,14 +435,18 @@ function gable(ctx, spec, info) {
   const proud = spec.proud ?? 0.06;
   const pitchMain = info.roofRun ? info.roofH / info.roofRun : 0;
   const depth = spec.depth ?? (pitchMain > 0.05 ? Math.min((rise + 0.3) / pitchMain, info.roofRun + 0.5) : 4);
+  // `facade` gives a projecting front its own windows (a recipe, see textures.js), e.g. an entrance
+  // pavilion; wall: 'front' builds the gable itself of that recipe's masonry.
+  const frontStyle = spec.facade ? ctx.recipeStyle(spec.facade) : style;
+  const triStyle = spec.wall === 'front' ? frontStyle : style;
   if (proud > 0.2) {
     // A projecting bay: its side walls and front up to the eave line.
     const yb = info.min;
     for (const sgn of [-1, 1]) masonryWall(ctx, style, F.at(sgn * half, 0), F.at(sgn * half, proud), yb, y, [F.t[0] * sgn, F.t[1] * sgn]);
-    ctx.facadeWall(style, F.at(-half, proud), F.at(half, proud), yb, y, [F.n[0], F.n[1]]);
+    ctx.facadeWall(frontStyle, F.at(-half, proud), F.at(half, proud), yb, y, [F.n[0], F.n[1]]);
   }
-  masonryTri(ctx, style, F, [[-half, y, proud], [half, y, proud], [0, y + rise, proud]], F.N);
-  masonryTri(ctx, style, F, [[-half, y, -depth], [0, y + rise, -depth], [half, y, -depth]], [-F.N[0], 0, -F.N[2]]);
+  masonryTri(ctx, triStyle, F, [[-half, y, proud], [half, y, proud], [0, y + rise, proud]], F.N);
+  masonryTri(ctx, triStyle, F, [[-half, y, -depth], [0, y + rise, -depth], [half, y, -depth]], [-F.N[0], 0, -F.N[2]]);
   const sl = Math.hypot(half, rise);
   const o = 0.45;
   const L = [-half - (o * half) / sl, y - (o * rise) / sl];
@@ -452,24 +460,63 @@ function gable(ctx, spec, info) {
   if (spec.window === 'oculus') disc(ctx.plain, F, 0, y + rise * 0.4, proud + 0.03, Math.min(rise * 0.25, 1.2), GLASS);
   else if (spec.window === 'triple') archRow(ctx.plain, F, Math.min(width * 0.5, 7), 3, y + 0.5, y + Math.min(rise * 0.62, 5.5), trim, { glass: true });
   else if (spec.window === 'single') archOpening(ctx.plain, F, 0, Math.min(width * 0.18, 1.6), y + 0.4, y + Math.min(rise * 0.6, 3.6), trim, { glass: true });
+  else if (spec.window === 'pair') archRow(ctx.plain, F, Math.min(width * 0.3, 3.4), 2, y + 0.5, y + Math.min(rise * 0.55, 3.6), trim, { glass: true });
+  else if (spec.window === 'slits') {
+    // Narrow lancets stepping up under the slopes (Romanesque gables).
+    const k = spec.slits ?? 4, sw = 0.42, step = Math.min(1.1, (width * 0.5) / k);
+    for (let i = 0; i < k; i++) {
+      const u = (i - (k - 1) / 2) * step;
+      const top = y + rise * (0.62 - (0.5 * Math.abs(u)) / half);
+      const bot = y + rise * 0.12;
+      if (top - bot < 0.8) continue;
+      ctx.plain.quad(F.P(u - sw / 2, bot, proud + 0.03), F.P(u + sw / 2, bot, proud + 0.03), F.P(u + sw / 2, top, proud + 0.03), F.P(u - sw / 2, top, proud + 0.03), GLASS, F.N);
+      ctx.plain.quad(F.P(u - sw / 2 - 0.1, bot - 0.14, proud + 0.02), F.P(u + sw / 2 + 0.1, bot - 0.14, proud + 0.02), F.P(u + sw / 2 + 0.1, bot, proud + 0.02), F.P(u - sw / 2 - 0.1, bot, proud + 0.02), trim, F.N);
+    }
+  }
   if (spec.finial) {
     const [fx, fz] = F.at(0, proud);
     ctx.plain.cylinder(fx, y + rise, fz, 0.25, 0.1, 1.2, 6, trim);
   }
 }
 
-/** Big round-arched entrance projecting from a wall, with an optional gabled hood. */
+/**
+ * Big round-arched entrance projecting from a wall, with an optional gabled hood. With `wall`
+ * (a masonry style such as 'rubble', or 'self' for the building's own walls) the block is built
+ * of that masonry instead of plain stone; `voussoirs` draws that many joints radiating round the
+ * arch, with a keystone; `panel` { y, w, h } puts an inscription panel on the block above the arch
+ * (`top` sets how high the block goes); `shafts` { h, r } stands a round shaft at each front
+ * corner, rising h above the block; `proud` moves it out onto a wall that far in front of the outline.
+ */
 function archEntrance(ctx, spec, info) {
-  const F = placeOnWall(info.outer, spec);
-  if (!F) return;
+  const F0 = placeOnWall(info.outer, spec);
+  if (!F0) return;
+  // proud: stand the arch on a wall that projects that far, e.g. a gable's projecting front.
+  const F = spec.proud ? frame(...F0.at(0, spec.proud), F0.t, F0.n) : F0;
   const W = spec.width ?? 3.2, H = spec.height ?? 5.2, D = spec.depth ?? 1.2, T = spec.thickness ?? 1.0;
   const stone = C(spec.color || ctx.trim);
   const g = ctx.plain;
   const rr = W / 2, spring = H - rr, ro = rr + T;
   const yTop = spec.top ?? H + T * 0.8;
+  const wallSt = spec.wall === 'self' ? ctx.style : spec.wall;
+  const M = wallSt ? ctx.masonry(wallSt) : null;
+  const [su, sv] = wallSt ? texScale(ctx, wallSt) : [0, 0];
+  const mt = wallSt ? ctx.tintOf(wallSt) : null;
+  /** A quad given in local [u, y, w]; textured masonry when the arch has a wall, else plain. uvAxis 'w' maps depth to u. */
+  const face = (pts, n, color = stone, uvAxis = 'u') => {
+    const P = pts.map(([u, y, w]) => F.P(u, y, w));
+    if (M) M.quad(P[0], P[1], P[2], P[3], mt, n, pts.map(([u, y, w]) => [(uvAxis === 'w' ? w : u) * su, y * sv]));
+    else g.quad(P[0], P[1], P[2], P[3], color, n);
+  };
   for (const sg of [-1, 1]) {
-    boxF(g, F, sg * (rr + T / 2), 0, D / 2, T, spring, D, stone);
-    const [x, z] = F.at(sg * (rr + T / 2), D / 2);
+    const uc = sg * (rr + T / 2);
+    if (M) {
+      // A pier: front, outer and inner faces (the back is against the wall).
+      const [ua, ub] = [uc - T / 2, uc + T / 2];
+      face([[ua, 0, D], [ub, 0, D], [ub, spring, D], [ua, spring, D]], F.N);
+      face([[ub, 0, D], [ub, 0, 0], [ub, spring, 0], [ub, spring, D]], [F.t[0], 0, F.t[1]], stone, 'w');
+      face([[ua, 0, 0], [ua, 0, D], [ua, spring, D], [ua, spring, 0]], [-F.t[0], 0, -F.t[1]], stone, 'w');
+    } else boxF(g, F, uc, 0, D / 2, T, spring, D, stone);
+    const [x, z] = F.at(uc, D / 2);
     ctx.circles.push([x, z, Math.max(T, D) * 0.55]);
   }
   // Spandrel block: front face between the arch and a rectangle, top and sides.
@@ -487,13 +534,42 @@ function archEntrance(ctx, spec, info) {
     const a0 = angles[i], a1 = angles[i + 1];
     const i0 = [rr * Math.cos(a0), spring + rr * Math.sin(a0)], i1 = [rr * Math.cos(a1), spring + rr * Math.sin(a1)];
     const o0 = bound(a0), o1 = bound(a1);
-    g.quad(F.P(i0[0], i0[1], D), F.P(o0[0], o0[1], D), F.P(o1[0], o1[1], D), F.P(i1[0], i1[1], D), stone, F.N);
+    face([[i0[0], i0[1], D], [o0[0], o0[1], D], [o1[0], o1[1], D], [i1[0], i1[1], D]], F.N);
     // Soffit of the arch (facing the opening's centre).
     const m = (a0 + a1) / 2;
     g.quad(F.P(i0[0], i0[1], 0), F.P(i0[0], i0[1], D), F.P(i1[0], i1[1], D), F.P(i1[0], i1[1], 0), stone.clone().multiplyScalar(0.8), [-Math.cos(m) * F.t[0], -Math.sin(m), -Math.cos(m) * F.t[1]]);
   }
   boxF(g, F, 0, yTop - 0.02, D / 2 + 0.05, 2 * ro + 0.3, 0.3, D + 0.1, stone);
-  for (const sg of [-1, 1]) g.quad(F.P(sg * ro, spring, 0), F.P(sg * ro, spring, D), F.P(sg * ro, yTop, D), F.P(sg * ro, yTop, 0), stone, [sg * F.t[0], 0, sg * F.t[1]]);
+  for (const sg of [-1, 1]) face([[sg * ro, spring, 0], [sg * ro, spring, D], [sg * ro, yTop, D], [sg * ro, yTop, 0]].map((p, i, a) => (sg > 0 ? a[[1, 0, 3, 2][i]] : p)), [sg * F.t[0], 0, sg * F.t[1]], stone, 'w');
+  if (spec.voussoirs) {
+    // Joints radiating round the arch ring, its outer edge, and a keystone at the crown.
+    const n = spec.voussoirs, rv = rr + T * 0.85, jw = 0.03, w = D + 0.012;
+    const joint = clone(stone).multiplyScalar(0.45);
+    for (let i = 1; i < n; i++) {
+      const a = (Math.PI * i) / n, c = Math.cos(a), sn = Math.sin(a);
+      g.quad(F.P(rr * c - sn * jw, spring + rr * sn + c * jw, w), F.P(rr * c + sn * jw, spring + rr * sn - c * jw, w), F.P(rv * c + sn * jw, spring + rv * sn - c * jw, w), F.P(rv * c - sn * jw, spring + rv * sn + c * jw, w), joint, F.N);
+    }
+    for (let i = 0; i < 16; i++) {
+      const a0 = (Math.PI * i) / 16, a1 = (Math.PI * (i + 1)) / 16;
+      const P = (rad, a) => F.P(rad * Math.cos(a), spring + rad * Math.sin(a), w);
+      g.quad(P(rv - jw, a0), P(rv + jw, a0), P(rv + jw, a1), P(rv - jw, a1), joint, F.N);
+    }
+    boxF(g, F, 0, spring + rr - 0.15, D + 0.06, Math.max(0.5, T * 0.55), T * 0.85 + 0.15, 0.14, clone(stone).multiplyScalar(1.05));
+  }
+  if (spec.panel) {
+    const { y = yTop - 1.6, w = 2 * ro - 1.2, h = 1.2 } = spec.panel;
+    boxF(g, F, 0, y, D + 0.04, w, h, 0.1, clone(stone).multiplyScalar(1.06));
+    const ink = clone(stone).multiplyScalar(0.55); // two lines of carved lettering
+    for (const [k, len] of [[0.64, 0.8], [0.3, 0.68]]) boxF(g, F, 0, y + h * k, D + 0.1, w * len, h * 0.12, 0.02, ink);
+  }
+  if (spec.shafts) {
+    const { h = 1.6, r = 0.42 } = spec.shafts;
+    for (const sg of [-1, 1]) {
+      const [x, z] = F.at(sg * (ro - r * 0.6), D + r * 0.2);
+      g.cylinder(x, 0, z, r, r, yTop + h - 0.4, 10, stone, false);
+      g.cylinder(x, yTop + h - 0.4, z, r * 1.08, r * 0.15, 0.8, 10, stone);
+    }
+  }
   // Doors and fanlight in the opening.
   const fill = C('#3a2c22');
   g.quad(F.P(-rr, 0, 0.05), F.P(rr, 0, 0.05), F.P(rr, spring, 0.05), F.P(-rr, spring, 0.05), fill, F.N);
@@ -702,7 +778,30 @@ function plainBand(ctx, spec, info) {
   band(ctx.plain, [info.outer], spec.y ?? info.min, spec.h ?? 0.5, spec.out ?? 0.06, C(spec.color || ctx.trim));
 }
 
-export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand };
+/**
+ * Free-standing stone pylons with a lantern on top, e.g. flanking an entrance: `at` is a list of
+ * [x, z] points; h is the height to the top of the cap, w the shaft's width.
+ */
+function pylons(ctx, spec) {
+  const c = C(spec.color || ctx.trim);
+  const h = spec.h ?? 4.5, w = spec.w ?? 0.8;
+  const lamp = C(spec.lampColor || '#2b2b2a');
+  for (const [x, z] of spec.at || []) {
+    const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(x, z);
+    ctx.plain.box(x, 0, z, w + 0.4, 0.7, w + 0.4, yaw, c.clone().multiplyScalar(0.92));
+    ctx.plain.box(x, 0.7, z, w, h - 1.05, w, yaw, c);
+    ctx.plain.box(x, h - 0.35, z, w + 0.25, 0.35, w + 0.25, yaw, c);
+    if (spec.lamp !== false) {
+      // A lantern: dark frame, pale glass, a small cap.
+      ctx.plain.box(x, h, z, 0.5, 0.12, 0.5, yaw, lamp);
+      ctx.plain.box(x, h + 0.12, z, 0.42, 0.75, 0.42, yaw, C('#efe6cf'));
+      ctx.plain.cylinder(x, h + 0.87, z, 0.36, 0.05, 0.35, 4, lamp);
+    }
+    ctx.circles.push([x, z, (w + 0.4) * 0.7]);
+  }
+}
+
+export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons };
 
 // ---------- wall details used by buildings.js ----------
 
@@ -769,13 +868,16 @@ export function dormers(gb, eave, normals, yEave, roofH, run, spec, roofC) {
     const margin = dP + w / 2 + 0.6; // keep clear of the hips
     const usable = len - 2 * margin;
     if (usable < 0) continue;
-    const count = Math.floor(usable / spacing) + 1;
     const t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
     const n = normals[i];
     const F = frame(a[0], a[1], t, n);
-    const start = len / 2 - ((count - 1) * spacing) / 2;
+    // align: one dormer over each window bay (whole bays along the edge, as the walls are drawn).
+    const step = spec.align ? len / Math.max(1, Math.round(len / spacing)) : spacing;
+    const count = spec.align ? Math.round(len / step) : Math.floor(usable / spacing) + 1;
+    const start = spec.align ? step / 2 : len / 2 - ((count - 1) * spacing) / 2;
     for (let j = 0; j < count; j++) {
-      const u = start + j * spacing;
+      const u = start + j * step;
+      if (spec.align && (u < margin || u > len - margin)) continue;
       const fw = -back; // front face plane (w measured outward from the eave)
       gb.quad(F.P(u - w / 2, yB, fw), F.P(u + w / 2, yB, fw), F.P(u + w / 2, yT, fw), F.P(u - w / 2, yT, fw), white, F.N);
       gb.quad(F.P(u - w / 2 + 0.17, yB + 0.16, fw + 0.02), F.P(u + w / 2 - 0.17, yB + 0.16, fw + 0.02), F.P(u + w / 2 - 0.17, yT - 0.14, fw + 0.02), F.P(u - w / 2 + 0.17, yT - 0.14, fw + 0.02), GLASS, F.N);

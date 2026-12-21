@@ -33,13 +33,6 @@
       "height": 23,
       "wallTop": 15.5,
       "wall": "romanesque",
-      "tint": "#fffaf2",
-      "floors": 3,
-      "plinth": 1.2,
-      "plinthColor": "#7a6e5e",
-      "belts": [
-        4.8
-      ],
       "roof": "hipped",
       "roofH": 7.5,
       "run": 7,
@@ -49,27 +42,29 @@
         {
           "type": "tower",
           "at": [
-            -91.4,
-            -91.3
+            -90.7,
+            -92.3
           ],
           "size": 8.6,
           "height": 40.2,
           "roofH": 9.5,
           "roofColor": "red-tile",
           "belfry": [
-            22.5,
-            27.2
+            16.6,
+            26.4
           ],
           "openings": 3,
           "belts": [
-            16.2
-          ]
+            16.0
+          ],
+          "shafts": true,
+          "arcadeCount": 6
         },
         {
           "type": "turret",
           "at": [
-            -110.6,
-            -94.6
+            -110.9,
+            -95.0
           ],
           "radius": 3,
           "height": 23.5,
@@ -80,28 +75,133 @@
           "type": "gable",
           "side": "N",
           "at": [
-            -99.5,
-            -96.7
+            -101.0,
+            -96.6
           ],
-          "width": 11,
-          "pitch": 55,
-          "window": "triple"
+          "width": 12,
+          "pitch": 50,
+          "proud": 0.5,
+          "window": "slits",
+          "slits": 5,
+          "facade": {
+            "bay": 12,
+            "bays": 1,
+            "wall": "rough",
+            "color": "#a09482",
+            "stone": "#b3a792",
+            "frame": "#ece6d8",
+            "floors": [
+              {
+                "h": 1.2,
+                "win": "none",
+                "color": "#857a6a"
+              },
+              {
+                "h": 6.0,
+                "win": "none",
+                "band": 0.45
+              },
+              {
+                "h": 6.0,
+                "win": "arch",
+                "n": 3,
+                "w": 1.5,
+                "wh": 3.6,
+                "gap": 0.6,
+                "sill": 1.3,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "h": 2.3,
+                "win": "none"
+              }
+            ]
+          }
         },
         {
           "type": "arch",
           "side": "N",
           "at": [
-            -99.5,
-            -96.7
+            -101.0,
+            -96.6
           ],
-          "width": 3.4,
+          "width": 3.6,
           "height": 5.4,
-          "depth": 1.3,
-          "thickness": 1.2,
-          "color": "#8b7f6e",
-          "top": 6.8
+          "depth": 0.9,
+          "thickness": 1.3,
+          "color": "#9c917f",
+          "top": 6.6,
+          "wall": "self",
+          "voussoirs": 15,
+          "proud": 0.5
         }
-      ]
+      ],
+      "facade": {
+        "note": "rock-faced sandstone throughout (Commons: Altgeld Hall - UIUC - DSC09097, 2013 Altgeld Hall from north): paired sashes, round-arched pairs under stone voussoirs, arched triples under the eaves",
+        "bay": 4.6,
+        "wall": "rough",
+        "color": "#a09482",
+        "stone": "#b3a792",
+        "frame": "#ece6d8",
+        "floors": [
+          {
+            "h": 1.2,
+            "win": "none",
+            "color": "#857a6a"
+          },
+          {
+            "h": 4.0,
+            "win": "rect",
+            "n": 2,
+            "w": 0.95,
+            "wh": 2.2,
+            "gap": 0.35,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "band": 0.4
+          },
+          {
+            "h": 5.2,
+            "win": "arch",
+            "n": 2,
+            "w": 1.05,
+            "wh": 3.0,
+            "gap": 0.4,
+            "sill": 1.0,
+            "head": "voussoir",
+            "panes": [
+              1,
+              2
+            ]
+          },
+          {
+            "h": 4.0,
+            "win": "arch",
+            "n": 3,
+            "w": 0.8,
+            "wh": 2.1,
+            "gap": 0.3,
+            "sill": 0.8,
+            "head": "hood",
+            "panes": [
+              1,
+              2
+            ]
+          },
+          {
+            "h": 1.1,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Senior Memorial Chime": {
       "skip": true,
@@ -227,13 +327,8 @@
       "height": 16.5,
       "wallTop": 16.5,
       "wall": "classical",
-      "tint": "#f3dfd6",
-      "floors": 2,
       "plinth": 1.6,
       "plinthColor": "#d2cbbb",
-      "belts": [
-        11.4
-      ],
       "features": [
         {
           "type": "portico",
@@ -249,8 +344,103 @@
           "color": "#e9e4d8",
           "stepWidth": 24,
           "entablature": 1.4
+        },
+        {
+          "type": "arch",
+          "side": "N",
+          "at": [
+            -4.85,
+            279.9
+          ],
+          "width": 2.4,
+          "height": 5.6,
+          "depth": 0.3,
+          "thickness": 0.4,
+          "color": "#e2ddd0",
+          "top": 6.2,
+          "steps": false
+        },
+        {
+          "type": "arch",
+          "side": "N",
+          "at": [
+            -1.05,
+            279.9
+          ],
+          "width": 2.4,
+          "height": 5.6,
+          "depth": 0.3,
+          "thickness": 0.4,
+          "color": "#e2ddd0",
+          "top": 6.2,
+          "steps": false
+        },
+        {
+          "type": "arch",
+          "side": "N",
+          "at": [
+            2.75,
+            279.9
+          ],
+          "width": 2.4,
+          "height": 5.6,
+          "depth": 0.3,
+          "thickness": 0.4,
+          "color": "#e2ddd0",
+          "top": 6.2,
+          "steps": false
         }
-      ]
+      ],
+      "facade": {
+        "note": "Beaux-Arts (Commons: Foellinger Auditorium ... closer): brick over a granite base, limestone-framed windows, a panelled limestone frieze under the copper cornice",
+        "bay": 6.0,
+        "wall": "brick",
+        "color": "#94584a",
+        "stone": "#e2ddd0",
+        "frame": "#efeee8",
+        "floors": [
+          {
+            "h": 6.0,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.6,
+            "sill": 1.4,
+            "head": "cornice",
+            "panes": [
+              2,
+              3
+            ],
+            "band": 0.5
+          },
+          {
+            "h": 5.4,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.2,
+            "sill": 1.0,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 3.5,
+            "win": "none",
+            "panel": [
+              2.4,
+              0.8
+            ],
+            "sill": 1.6,
+            "band": 1.0
+          }
+        ]
+      },
+      "eave": {
+        "overhang": 1.0,
+        "h": 0.9,
+        "color": "#6fa596"
+      }
     },
     "way/905876382": {
       "note": "Foellinger's copper dome (120 ft circle) with a pineapple finial",
@@ -258,12 +448,12 @@
       "height": 28.5,
       "roof": "dome",
       "roofH": 9.5,
-      "roofColor": "#7aa9a0",
+      "roofColor": "#8fb0b6",
       "wall": "stone",
       "floors": 1,
       "dome": {
         "ribs": 24,
-        "ring": "#4f9784",
+        "ring": "#5f9e8f",
         "lantern": true,
         "lanternColor": "#5d8f84"
       },
@@ -274,12 +464,7 @@
       "height": 19.5,
       "wallTop": 14,
       "wall": "georgian",
-      "tint": "#ffe8dc",
-      "floors": 3,
       "quoins": true,
-      "belts": [
-        4.6
-      ],
       "roof": "hipped",
       "roofH": 5.5,
       "run": 7,
@@ -307,24 +492,70 @@
           "color": "#f3f1ea"
         }
       ],
-      "roofSimplify": 3
+      "roofSimplify": 3,
+      "facade": {
+        "note": "Georgian Revival (Commons: English Building ... from south): Flemish-bond red brick, white 12-over-12 sashes, keystone lintels, limestone quoins",
+        "bay": 3.9,
+        "wall": "flemish",
+        "color": "#9c5a47",
+        "stone": "#e8e2d4",
+        "frame": "#f5f4f0",
+        "floors": [
+          {
+            "h": 4.6,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.6,
+            "sill": 1.0,
+            "panes": [
+              3,
+              4
+            ],
+            "head": "keystone",
+            "band": 0.35
+          },
+          {
+            "h": 4.4,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.6,
+            "sill": 0.9,
+            "panes": [
+              3,
+              4
+            ],
+            "head": "keystone"
+          },
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 1.3,
+            "wh": 2.2,
+            "sill": 0.8,
+            "panes": [
+              3,
+              3
+            ],
+            "head": "brick"
+          },
+          {
+            "h": 1.0,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Lincoln Hall": {
       "note": "1911 Classical Revival: dark red-brown brick, limestone trim, terra cotta panels, deep copper-green eaves; main entrance facing the Quad",
       "height": 16,
       "wallTop": 15.5,
       "wall": "classical",
-      "tint": "#e0c2b6",
-      "floors": 3,
       "plinth": 1.3,
       "plinthColor": "#d3ccbd",
-      "belts": [
-        4.8
-      ],
       "eave": {
-        "overhang": 1.3,
-        "h": 0.55,
-        "color": "#5f9686"
+        "overhang": 1.6,
+        "h": 0.7,
+        "color": "#7fae9f"
       },
       "features": [
         {
@@ -338,24 +569,156 @@
           "height": 5,
           "depth": 2.2,
           "thickness": 1.3,
-          "color": "#cfc6b6",
-          "top": 6.6
+          "color": "#d8d0c0",
+          "top": 6.6,
+          "wall": "self",
+          "voussoirs": 11
         }
-      ]
+      ],
+      "facade": {
+        "note": "east front (Commons: Lincoln Hall - UIUC - DSC09123): dark red-brown brick piers between tall three-light windows, cream terra cotta panels between the upper floors",
+        "bay": 5.6,
+        "wall": "brick",
+        "color": "#8a5140",
+        "stone": "#ddd6c6",
+        "frame": "#efece4",
+        "floors": [
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 3.0,
+            "wh": 2.6,
+            "sill": 0.8,
+            "head": "stone",
+            "panes": [
+              3,
+              2
+            ],
+            "band": 0.45
+          },
+          {
+            "h": 4.6,
+            "win": "rect",
+            "w": 3.4,
+            "wh": 3.2,
+            "sill": 0.7,
+            "head": "surround",
+            "panes": [
+              3,
+              3
+            ],
+            "spandrel": "#d9d3c3",
+            "spandrelUp": 0.7,
+            "pilasters": 0.9
+          },
+          {
+            "h": 4.6,
+            "win": "rect",
+            "w": 3.4,
+            "wh": 3.2,
+            "sill": 0.7,
+            "head": "surround",
+            "panes": [
+              3,
+              3
+            ],
+            "pilasters": 0.9
+          },
+          {
+            "h": 1.0,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Henry Administration Building": {
       "note": "1919: red brick over a pale stone ground floor, facing the Quad",
       "height": 17.5,
       "wallTop": 17.5,
       "wall": "classical",
-      "floors": 4,
-      "base": {
-        "h": 4.8,
-        "wall": "stone",
-        "tint": "#f6f3ec"
+      "facade": {
+        "note": "east front (Commons: Henry Administration Building): white glazed terra cotta ground floor, red-brown brick above with stone-headed sashes",
+        "bay": 4.0,
+        "wall": "brick",
+        "color": "#a86e58",
+        "stone": "#e6e2d6",
+        "frame": "#ecebe6",
+        "floors": [
+          {
+            "h": 4.8,
+            "wall": "terracotta",
+            "color": "#e9e8e3",
+            "win": "rect",
+            "w": 1.6,
+            "wh": 2.5,
+            "sill": 1.1,
+            "head": "none",
+            "panes": [
+              2,
+              2
+            ],
+            "band": 0.45,
+            "bandColor": "#efeee9"
+          },
+          {
+            "h": 4.1,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.3,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 4.1,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.3,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 4.1,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.2,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 0.9,
+            "win": "none"
+          }
+        ]
       },
-      "belts": [
-        14
+      "features": [
+        {
+          "type": "pylons",
+          "at": [
+            [
+              -53.4,
+              30.0
+            ],
+            [
+              -53.4,
+              40.0
+            ]
+          ],
+          "h": 4.8,
+          "w": 0.8,
+          "color": "#e7e4da"
+        }
       ]
     },
     "Gregory Hall": {
@@ -363,27 +726,93 @@
       "height": 20,
       "wallTop": 15.5,
       "wall": "georgian",
-      "floors": 4,
-      "belts": [
-        4.4
-      ],
       "roof": "hipped",
       "roofH": 4.5,
       "run": 6,
       "roofColor": "slate",
-      "roofSimplify": 3
+      "roofSimplify": 3,
+      "facade": {
+        "note": "Georgian Revival (Commons: Gregory Hall (Communications Library)): dark red brick, white 6-over-6 sashes, keystone lintels on the ground floor, a belt course above it",
+        "bay": 4.4,
+        "wall": "flemish",
+        "color": "#94604f",
+        "stone": "#ddd6c8",
+        "frame": "#f4f3ef",
+        "floors": [
+          {
+            "h": 4.4,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.4,
+            "sill": 1.0,
+            "head": "keystone",
+            "panes": [
+              3,
+              4
+            ],
+            "band": 0.35
+          },
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.3,
+            "sill": 0.9,
+            "head": "brick",
+            "panes": [
+              3,
+              4
+            ]
+          },
+          {
+            "h": 3.6,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.1,
+            "sill": 0.8,
+            "head": "brick",
+            "panes": [
+              3,
+              4
+            ]
+          },
+          {
+            "h": 3.5,
+            "win": "rect",
+            "w": 1.3,
+            "wh": 1.8,
+            "sill": 0.8,
+            "head": "brick",
+            "panes": [
+              3,
+              3
+            ]
+          }
+        ]
+      },
+      "features": [
+        {
+          "type": "arch",
+          "side": "E",
+          "at": [
+            -42.2,
+            335.5
+          ],
+          "width": 2.4,
+          "height": 3.8,
+          "depth": 0.7,
+          "thickness": 1.1,
+          "color": "#e2dccf",
+          "top": 6.2,
+          "voussoirs": 9
+        }
+      ]
     },
     "Davenport Hall": {
       "note": "1901 (College of Agriculture): orange-red brick with tan stone trim, hipped grey roofs, two-storey colonnade",
       "height": 21,
       "wallTop": 17,
       "wall": "classical",
-      "tint": "#ffd9c0",
-      "floors": 4,
-      "plinth": 1,
-      "belts": [
-        9
-      ],
       "roof": "hipped",
       "roofH": 4,
       "run": 6,
@@ -407,33 +836,181 @@
           ]
         }
       ],
-      "roofSimplify": 3
+      "roofSimplify": 3,
+      "facade": {
+        "note": "1901 (Commons: College of Agriculture Building - UIUC - DSC09144): orange-red brick, tan stone basement, sills and frieze, tall one-over-one sashes",
+        "bay": 3.6,
+        "wall": "brick",
+        "color": "#a8644a",
+        "stone": "#d6c09a",
+        "frame": "#eee9de",
+        "floors": [
+          {
+            "h": 2.2,
+            "wall": "ashlar",
+            "color": "#d6c09a",
+            "win": "rect",
+            "w": 1.3,
+            "wh": 0.9,
+            "sill": 0.7,
+            "head": "none",
+            "panes": [
+              2,
+              1
+            ],
+            "band": 0.3
+          },
+          {
+            "h": 4.5,
+            "win": "rect",
+            "w": 1.7,
+            "wh": 2.7,
+            "sill": 1.0,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ]
+          },
+          {
+            "h": 4.6,
+            "win": "rect",
+            "w": 1.7,
+            "wh": 2.7,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "sillBand": true
+          },
+          {
+            "h": 4.2,
+            "win": "rect",
+            "w": 1.7,
+            "wh": 2.4,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "sillBand": true
+          },
+          {
+            "h": 1.5,
+            "win": "none",
+            "band": 0.6
+          }
+        ]
+      }
     },
     "Noyes Laboratory": {
       "note": "1902 (east wing 1916): red brick, rusticated limestone ground floor, round-arched windows, big arched stone entrance",
       "height": 18,
       "wallTop": 18,
       "wall": "classical",
-      "floors": 4,
-      "base": {
-        "h": 4.6,
-        "wall": "rubble"
-      },
-      "belts": [
-        14.2
-      ],
       "features": [
         {
           "type": "arch",
           "side": "W",
-          "width": 3.8,
-          "height": 5.6,
+          "at": [
+            63.7,
+            28.9
+          ],
+          "width": 5.0,
+          "height": 6.2,
           "depth": 1.6,
-          "thickness": 1.4,
-          "color": "#c4bdb0",
-          "top": 7.4
+          "thickness": 1.2,
+          "color": "#cfc8bb",
+          "top": 8.6,
+          "wall": "rubble",
+          "voussoirs": 17,
+          "panel": {
+            "y": 6.95,
+            "w": 6.4,
+            "h": 1.4
+          },
+          "shafts": {
+            "h": 1.2,
+            "r": 0.55
+          }
         }
-      ]
+      ],
+      "facade": {
+        "note": "west front (Commons: William Albert Noyes Laboratory of Chemistry; Noyes Laboratory - UIUC - DSC09148): rusticated grey limestone ground floor with arched triples, red brick above with arched triples under brick arches",
+        "bay": 5.4,
+        "wall": "brick",
+        "color": "#a65946",
+        "stone": "#d9d3c7",
+        "frame": "#f2efe8",
+        "floors": [
+          {
+            "h": 4.4,
+            "wall": "rough",
+            "color": "#cdc6b8",
+            "win": "arch",
+            "n": 3,
+            "w": 0.9,
+            "wh": 2.1,
+            "gap": 0.4,
+            "sill": 1.0,
+            "head": "voussoir",
+            "panes": [
+              1,
+              2
+            ],
+            "band": 0.45
+          },
+          {
+            "h": 4.4,
+            "win": "arch",
+            "n": 3,
+            "w": 1.0,
+            "wh": 2.7,
+            "gap": 0.32,
+            "sill": 0.9,
+            "head": "brickArch",
+            "panes": [
+              2,
+              3
+            ]
+          },
+          {
+            "h": 4.2,
+            "win": "arch",
+            "n": 3,
+            "w": 1.0,
+            "wh": 2.5,
+            "gap": 0.32,
+            "sill": 0.9,
+            "head": "brickArch",
+            "panes": [
+              2,
+              3
+            ]
+          },
+          {
+            "h": 3.6,
+            "win": "arch",
+            "n": 3,
+            "w": 0.9,
+            "wh": 1.9,
+            "gap": 0.32,
+            "sill": 0.8,
+            "head": "brickArch",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 1.4,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Chemistry Annex": {
       "height": 13,
@@ -446,10 +1023,8 @@
       "height": 14,
       "wallTop": 14,
       "wall": "classical",
-      "floors": 3,
       "plinth": 2,
       "plinthColor": "#d4cdbe",
-      "belts": [],
       "features": [
         {
           "type": "portico",
@@ -466,21 +1041,82 @@
           "pitch": 15,
           "color": "#e6e1d5"
         }
-      ]
+      ],
+      "facade": {
+        "note": "Beaux-Arts (Commons: SmithMemorialHall Urbana Illinois 4565): brick with limestone bands; practice-room windows on the long sides",
+        "bay": 4.0,
+        "wall": "brick",
+        "color": "#a0604c",
+        "stone": "#e0dacd",
+        "frame": "#efece4",
+        "floors": [
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 1.3,
+            "wh": 2.0,
+            "sill": 1.2,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 1.3,
+            "wh": 2.0,
+            "sill": 1.0,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 2.0,
+            "win": "none",
+            "band": 0.8
+          }
+        ]
+      },
+      "sides": {
+        "W": {
+          "note": "the west wings either side of the portico are blank brick with a limestone panel high up (composers' names in the frieze)",
+          "bay": 8.0,
+          "wall": "brick",
+          "color": "#a0604c",
+          "stone": "#e0dacd",
+          "floors": [
+            {
+              "h": 6.0,
+              "win": "none",
+              "panel": [
+                4.2,
+                1.6
+              ],
+              "sill": 0.6,
+              "panelColor": "#d9d2c3"
+            },
+            {
+              "h": 2.4,
+              "win": "none"
+            },
+            {
+              "h": 1.6,
+              "win": "none",
+              "band": 1.2
+            }
+          ]
+        }
+      }
     },
     "Harker Hall": {
       "note": "1878 Second Empire (Ricker & Van Osdell): red-orange brick, cream stone trim and quoins, slate roof with dormers",
       "height": 17.5,
       "wallTop": 13,
       "wall": "victorian",
-      "tint": "#ffe0cc",
-      "floors": 3,
-      "plinth": 1.6,
-      "plinthColor": "#c9bfa9",
-      "belts": [
-        5,
-        9
-      ],
       "quoins": "#e4d6b6",
       "roof": "mansard",
       "roofH": 4.5,
@@ -498,6 +1134,66 @@
         "h": 2.4,
         "w": 1.6,
         "d": 1.6
+      },
+      "facade": {
+        "note": "Second Empire (Commons: HarkerHall Urbana Illinois 4557): rough stone basement with segmental pairs, orange-red brick with paired round-arched windows under cream hood mouldings",
+        "bay": 3.6,
+        "wall": "brick",
+        "color": "#a5654c",
+        "stone": "#e0cfa8",
+        "frame": "#eee7d7",
+        "floors": [
+          {
+            "h": 2.6,
+            "wall": "rough",
+            "color": "#b5a88f",
+            "win": "seg",
+            "n": 2,
+            "w": 0.85,
+            "wh": 1.2,
+            "gap": 0.3,
+            "sill": 0.7,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ]
+          },
+          {
+            "h": 4.8,
+            "win": "arch",
+            "n": 2,
+            "w": 0.85,
+            "wh": 2.6,
+            "gap": 0.3,
+            "sill": 1.0,
+            "head": "hood",
+            "panes": [
+              1,
+              2
+            ],
+            "band": 0.3
+          },
+          {
+            "h": 4.6,
+            "win": "arch",
+            "n": 2,
+            "w": 0.85,
+            "wh": 2.5,
+            "gap": 0.3,
+            "sill": 1.0,
+            "head": "hood",
+            "panes": [
+              1,
+              2
+            ]
+          },
+          {
+            "h": 1.0,
+            "win": "none",
+            "band": 0.5
+          }
+        ]
       }
     },
     "Natural History Building": {
@@ -505,71 +1201,367 @@
       "height": 24,
       "wallTop": 16.5,
       "wall": "victorian",
-      "floors": 4,
-      "base": {
-        "h": 4.3,
-        "wall": "rubble"
-      },
-      "belts": [
-        8.6,
-        12.7
-      ],
       "roof": "hipped",
       "roofH": 7.5,
       "run": 7.5,
       "roofColor": "slate",
       "dormers": {
-        "spacing": 4.2,
-        "w": 1.15,
-        "h": 1.5
+        "spacing": 3.7,
+        "w": 1.45,
+        "h": 2.0,
+        "align": true
       },
       "features": [
         {
           "type": "gable",
-          "side": "W",
+          "side": "N",
           "at": [
-            77,
-            -122.7
+            116.8,
+            -130.45
           ],
-          "width": 13,
-          "pitch": 55,
-          "window": "single",
-          "proud": 0.6
+          "width": 8.6,
+          "pitch": 60,
+          "window": "pair",
+          "proud": 0.3,
+          "facade": {
+            "note": "Green Street end pavilions (Commons: NaturalHistoryBuilding Urbana Illinois 4555)",
+            "bay": 8,
+            "bays": 1,
+            "wall": "brick",
+            "color": "#a2604c",
+            "stone": "#d6cfc0",
+            "frame": "#e9e6dc",
+            "floors": [
+              {
+                "h": 3.8,
+                "wall": "rough",
+                "color": "#b9b2a4",
+                "win": "arch",
+                "n": 1,
+                "w": 1.6,
+                "wh": 2.6,
+                "sill": 0.2,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ],
+                "band": 0.35
+              },
+              {
+                "h": 4.0,
+                "win": "rect",
+                "n": 2,
+                "w": 1.2,
+                "wh": 2.6,
+                "gap": 0.4,
+                "sill": 0.9,
+                "head": "stone",
+                "panes": [
+                  2,
+                  2
+                ]
+              },
+              {
+                "h": 3.9,
+                "win": "arch",
+                "n": 2,
+                "w": 1.2,
+                "wh": 2.8,
+                "gap": 0.4,
+                "sill": 0.6,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ],
+                "sillBand": true
+              },
+              {
+                "h": 3.8,
+                "win": "rect",
+                "n": 2,
+                "w": 1.1,
+                "wh": 2.0,
+                "gap": 0.4,
+                "sill": 0.9,
+                "head": "stone",
+                "panes": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "h": 1.0,
+                "win": "none"
+              }
+            ]
+          }
+        },
+        {
+          "type": "gable",
+          "side": "N",
+          "at": [
+            82.7,
+            -129.7
+          ],
+          "width": 7.4,
+          "pitch": 60,
+          "window": "pair",
+          "proud": 0.3,
+          "facade": {
+            "note": "Green Street end pavilions (Commons: NaturalHistoryBuilding Urbana Illinois 4555)",
+            "bay": 8,
+            "bays": 1,
+            "wall": "brick",
+            "color": "#a2604c",
+            "stone": "#d6cfc0",
+            "frame": "#e9e6dc",
+            "floors": [
+              {
+                "h": 3.8,
+                "wall": "rough",
+                "color": "#b9b2a4",
+                "win": "arch",
+                "n": 1,
+                "w": 1.6,
+                "wh": 2.6,
+                "sill": 0.2,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ],
+                "band": 0.35
+              },
+              {
+                "h": 4.0,
+                "win": "rect",
+                "n": 2,
+                "w": 1.2,
+                "wh": 2.6,
+                "gap": 0.4,
+                "sill": 0.9,
+                "head": "stone",
+                "panes": [
+                  2,
+                  2
+                ]
+              },
+              {
+                "h": 3.9,
+                "win": "arch",
+                "n": 2,
+                "w": 1.2,
+                "wh": 2.8,
+                "gap": 0.4,
+                "sill": 0.6,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ],
+                "sillBand": true
+              },
+              {
+                "h": 3.8,
+                "win": "rect",
+                "n": 2,
+                "w": 1.1,
+                "wh": 2.0,
+                "gap": 0.4,
+                "sill": 0.9,
+                "head": "stone",
+                "panes": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "h": 1.0,
+                "win": "none"
+              }
+            ]
+          }
         },
         {
           "type": "gable",
           "side": "W",
           "at": [
-            77,
-            -53.7
+            77.1,
+            -87.3
           ],
-          "width": 13,
-          "pitch": 55,
-          "window": "single",
-          "proud": 0.6
+          "width": 12,
+          "pitch": 45,
+          "window": "none",
+          "proud": 0.3,
+          "wall": "front",
+          "facade": {
+            "note": "Mathews Avenue entrance pavilion: limestone, NATURAL HISTORY carved under the gable (Commons: Natural History Building - UIUC - DSC09153)",
+            "bay": 12,
+            "bays": 1,
+            "wall": "ashlar",
+            "color": "#d8d1c2",
+            "stone": "#e4ded2",
+            "frame": "#e9e6dc",
+            "floors": [
+              {
+                "h": 3.8,
+                "wall": "rough",
+                "color": "#b9b2a4",
+                "win": "arch",
+                "n": 1,
+                "w": 2.2,
+                "wh": 3.0,
+                "sill": 0.1,
+                "head": "voussoir",
+                "panes": [
+                  2,
+                  3
+                ],
+                "band": 0.35
+              },
+              {
+                "h": 4.0,
+                "win": "rect",
+                "n": 3,
+                "w": 1.3,
+                "wh": 2.6,
+                "gap": 0.35,
+                "sill": 0.9,
+                "head": "none",
+                "panes": [
+                  2,
+                  2
+                ]
+              },
+              {
+                "h": 3.9,
+                "win": "rect",
+                "n": 3,
+                "w": 1.3,
+                "wh": 2.4,
+                "gap": 0.35,
+                "sill": 0.9,
+                "head": "none",
+                "panes": [
+                  2,
+                  2
+                ]
+              },
+              {
+                "h": 3.8,
+                "win": "rect",
+                "n": 4,
+                "w": 1.1,
+                "wh": 2.0,
+                "gap": 0.3,
+                "sill": 0.9,
+                "head": "none",
+                "panes": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "h": 1.0,
+                "win": "none",
+                "band": 0.7,
+                "bandColor": "#e8e2d6"
+              }
+            ]
+          }
         }
-      ]
+      ],
+      "facade": {
+        "note": "west front (Commons: NaturalHistoryBuilding Urbana Illinois 4555): rough grey stone ground floor, red brick above with stone-headed sashes and sill courses",
+        "bay": 4.3,
+        "wall": "brick",
+        "color": "#a2604c",
+        "stone": "#d6cfc0",
+        "frame": "#e9e6dc",
+        "floors": [
+          {
+            "h": 3.8,
+            "wall": "rough",
+            "color": "#b9b2a4",
+            "win": "rect",
+            "w": 1.0,
+            "wh": 1.4,
+            "sill": 1.2,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "band": 0.35
+          },
+          {
+            "h": 4.0,
+            "win": "rect",
+            "w": 1.5,
+            "wh": 2.6,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              2,
+              2
+            ]
+          },
+          {
+            "h": 3.9,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.1,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "sillBand": true
+          },
+          {
+            "h": 3.8,
+            "win": "rect",
+            "w": 1.4,
+            "wh": 2.0,
+            "sill": 0.9,
+            "head": "stone",
+            "panes": [
+              1,
+              2
+            ],
+            "sillBand": true
+          },
+          {
+            "h": 1.0,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Main Library": {
       "note": "Charles Platt, 1926-29: red brick Georgian Revival, green slate roof with eleven dormers and four tall chimneys, three limestone entrance arches on the east facade",
       "height": 21.5,
       "wallTop": 15.5,
       "wall": "georgian",
-      "floors": 3,
-      "quoins": true,
       "belts": [
-        4.4
+        5.0
       ],
       "roof": "hipped",
       "roofH": 6,
       "run": 7,
       "roofColor": "green-slate",
       "dormers": {
-        "spacing": 4.6
+        "spacing": 6.4,
+        "align": true,
+        "w": 1.7,
+        "h": 2.1
       },
       "chimneys": {
         "count": 4,
-        "h": 4.5,
+        "h": 6,
         "w": 1.5,
         "d": 2.8
       },
@@ -581,11 +1573,13 @@
             -90.7,
             437.7
           ],
-          "width": 2.6,
-          "height": 4.6,
+          "width": 3.0,
+          "height": 5.0,
           "depth": 0.8,
-          "thickness": 0.7,
+          "thickness": 0.8,
           "color": "#ddd6c8",
+          "top": 6.2,
+          "voussoirs": 13,
           "steps": false
         },
         {
@@ -595,11 +1589,13 @@
             -90.7,
             442.5
           ],
-          "width": 2.6,
-          "height": 4.6,
+          "width": 3.0,
+          "height": 5.0,
           "depth": 0.8,
-          "thickness": 0.7,
-          "color": "#ddd6c8"
+          "thickness": 0.8,
+          "color": "#ddd6c8",
+          "top": 6.2,
+          "voussoirs": 13
         },
         {
           "type": "arch",
@@ -608,15 +1604,56 @@
             -90.7,
             447.3
           ],
-          "width": 2.6,
-          "height": 4.6,
+          "width": 3.0,
+          "height": 5.0,
           "depth": 0.8,
-          "thickness": 0.7,
+          "thickness": 0.8,
           "color": "#ddd6c8",
+          "top": 6.2,
+          "voussoirs": 13,
           "steps": false
         }
       ],
-      "roofSimplify": 4.5
+      "roofSimplify": 4.5,
+      "facade": {
+        "note": "east front (Commons: MainLibrary Urbana Illinois 4582): ground floor of white-framed sashes, tall round-arched windows in limestone rings above, plain brick frieze under the cornice",
+        "bay": 6.4,
+        "wall": "flemish",
+        "color": "#9b5d4c",
+        "stone": "#e3dccd",
+        "frame": "#f3f1eb",
+        "floors": [
+          {
+            "h": 5.0,
+            "win": "rect",
+            "w": 1.7,
+            "wh": 2.5,
+            "sill": 1.3,
+            "panes": [
+              3,
+              4
+            ],
+            "head": "keystone",
+            "band": 0.35
+          },
+          {
+            "h": 8.0,
+            "win": "arch",
+            "w": 2.2,
+            "wh": 5.4,
+            "sill": 1.3,
+            "panes": [
+              4,
+              6
+            ],
+            "head": "voussoir"
+          },
+          {
+            "h": 2.5,
+            "win": "none"
+          }
+        ]
+      }
     },
     "Coble Hall": {
       "wall": "georgian",

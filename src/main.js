@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { buildWorld } from './scene/world.js';
 import { Environment, TIMES } from './scene/sky.js';
-import { STYLES, STYLE_IDS, setStyleUniforms, styleUniforms, styleId } from './scene/styles.js';
+import { STYLES, STYLE_IDS, setStyleUniforms, styleUniforms, styleId, toneMappingFor } from './scene/styles.js';
 import { makeNoiseTexture } from './scene/textures.js';
 import { PostPass } from './scene/post.js';
 import { Precipitation, PRESETS, CLEAR, WEATHER_MODES, applyWeatherUniforms, fetchLiveWeather, overcastOf } from './scene/weather.js';
@@ -24,7 +24,7 @@ const quality = isTouch ? 'low' : 'high';
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.NeutralToneMapping; // rolls off bright highlights, keeps colours true
+renderer.toneMapping = THREE.NeutralToneMapping; // per style; see applyStyle and styles.js
 renderer.info.autoReset = false; // the stylized looks render twice a frame; count both
 
 const scene = new THREE.Scene();
@@ -541,6 +541,7 @@ function applyStyle(id) {
   state.style = id;
   const S = STYLES[id];
   setStyleUniforms(S);
+  renderer.toneMapping = toneMappingFor(S); // materials recompile for a new tone mapping on their next draw
   if (S.post) post.configure(S.post);
   env.sun.shadow.radius = S.shadowRadius;
   precip.setLook(S.precip);

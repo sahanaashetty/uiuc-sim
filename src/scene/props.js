@@ -134,7 +134,7 @@ export function buildProps(area, { quality = 'high' } = {}) {
 function buildPlanters(doors) {
   const box = new GeoBuilder();
   const shrubs = new GeoBuilder();
-  const ico = new THREE.IcosahedronGeometry(1, 1).toNonIndexed();
+  const ico = new THREE.IcosahedronGeometry(1, 1); // already non-indexed: one vertex per corner of each face
   const ip = ico.attributes.position;
   const cream = C('#f2eadb');
   const soil = C('#6b5444');

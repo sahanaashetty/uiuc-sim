@@ -32,7 +32,7 @@ const PUFFY = { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#d6e4f4' };
 export const LOOKS = {
   realistic: {
     day: {
-      zenith: '#4f86cc', horizon: '#c4d8ea', density: 0.0011, hemiSky: '#dce8f8', hemiGround: '#8b8068', hemi: 1.25,
+      zenith: '#4f86cc', horizon: '#c4d8ea', density: 0.0011, hemiSky: '#dce8f8', hemiGround: '#8a8878', hemi: 1.45,
       sun: '#fff0d8', sunI: 2.6, shadow: 1, stars: 0, clouds: 1, night: 0, cloud: SOFT_CLOUDS, bakedShade: [0.5, 0.5, 0.5],
     },
     golden: {
