@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { GeoBuilder, toPairs, rng } from './geo.js';
+import { styleUniforms } from './styles.js';
 
 export const GROUND_COLORS = {
   base: '#97a37b',
@@ -37,11 +38,12 @@ function grainMaterial(kind, noise, opts = {}) {
   if (kind === 3) return mat;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNoise = { value: noise };
+    shader.uniforms.uGrain = styleUniforms.uGrain; // fainter grain in the painted styles
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;')
+      .replace('#include <common>', '#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;\nuniform float uGrain;')
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -49,13 +51,13 @@ function grainMaterial(kind, noise, opts = {}) {
         float nB = texture2D(uNoise, vW * 1.9).r;
         ${
           kind === 0
-            ? 'diffuseColor.rgb *= 0.8 + 0.34 * nB + 0.12 * (nA - 0.5);'
+            ? 'diffuseColor.rgb *= mix(1.0, 0.8 + 0.34 * nB + 0.12 * (nA - 0.5), uGrain);'
             : kind === 1
-              ? 'diffuseColor.rgb *= 0.9 + 0.15 * nB + 0.1 * (nA - 0.5);'
+              ? 'diffuseColor.rgb *= mix(1.0, 0.9 + 0.15 * nB + 0.1 * (nA - 0.5), uGrain);'
               : `vec2 t = vW / vec2(0.2, 0.1); t.x += 0.5 * mod(floor(t.y), 2.0);
                  vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
                  float grout = 1.0 - smoothstep(0.0, 1.0, min(e.x, e.y));
-                 diffuseColor.rgb *= (0.86 + 0.26 * nB) * (1.0 - 0.3 * grout);`
+                 diffuseColor.rgb *= mix(1.0, 0.86 + 0.26 * nB, uGrain) * (1.0 - 0.3 * grout);`
         }`,
       );
   };
@@ -63,12 +65,12 @@ function grainMaterial(kind, noise, opts = {}) {
   return mat;
 }
 
-export function buildGround(area, { quality = 'high', noise, anisotropy = 4, trees = [], sunDir } = {}) {
+export function buildGround(area, { quality = 'high', noise, anisotropy = 4, trees = [], sunDir, openings = [] } = {}) {
   const group = new THREE.Group();
   group.name = 'ground';
   const E = area.size * 0.75 + 60; // half-width of the painted texture
   const px = quality === 'high' ? 4096 : 2048;
-  const { color, mask } = paint(area, E, px, trees);
+  const { color, mask } = paint(area, E, px, trees, openings);
   const shade = paintShadows(area, E, px / 4, trees, sunDir);
 
   // Far plane beyond the mapped area, fading into the fog.
@@ -98,11 +100,12 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     shader.uniforms.uMask = { value: maskTex };
     shader.uniforms.uNoise = { value: noise };
     shader.uniforms.uSize = { value: E * 2 };
+    shader.uniforms.uGrain = styleUniforms.uGrain;
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;',
+        '#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;\nuniform float uGrain;',
       )
       .replace(
         '#include <map_fragment>',
@@ -119,7 +122,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         vec2 e = min(fract(t), 1.0 - fract(t)) / max(fwidth(t), 0.001);
         float paverK = (0.86 + 0.25 * nB) * (1.0 - 0.28 * (1.0 - smoothstep(0.0, 1.0, min(e.x, e.y))));
         float g = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0);
-        diffuseColor.rgb *= g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK;
+        diffuseColor.rgb *= mix(1.0, g * grassK + m.r * asphaltK + m.g * concreteK + m.b * paverK, uGrain);
         float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
         diffuseColor.rgb *= mix(1.0, uShadeK, (1.0 - texture2D(uShade, vMapUv).r) * live);`,
       );
@@ -301,7 +304,7 @@ function paintCrossing(gb, pts, style, white) {
 
 // ---------- painted ground texture ----------
 
-function paint(area, E, px, trees) {
+function paint(area, E, px, trees, openings = []) {
   const color = document.createElement('canvas');
   color.width = color.height = px;
   const mask = document.createElement('canvas');
@@ -326,6 +329,56 @@ function paint(area, E, px, trees) {
       ctx.closePath();
     }
   };
+
+  // Shopping streets: OSM rarely maps their sidewalks as areas, so pave from the curb out to the
+  // storefronts wherever a road has shops along it (trees then sit in pits, painted below).
+  // Painted before the mapped areas, so a lawn or car park across the street stays as mapped.
+  const shops = area.shops || [];
+  if (shops.length) {
+    g.save();
+    m.save();
+    g.lineJoin = m.lineJoin = 'round';
+    g.lineCap = m.lineCap = 'round';
+    g.strokeStyle = GROUND_COLORS.paved;
+    m.strokeStyle = MASK.paved;
+    for (const l of area.lines) {
+      if (l.kind !== 'road') continue;
+      const f = l.pts;
+      let run = null;
+      const flush = () => {
+        if (run && run.pts.length >= 4) {
+          const half = Math.min(l.w / 2 + 9, Math.max(l.w / 2 + 3, run.reach));
+          for (const ctx of [g, m]) {
+            ctx.lineWidth = half * 2;
+            ctx.beginPath();
+            ctx.moveTo(run.pts[0], run.pts[1]);
+            for (let i = 2; i < run.pts.length; i += 2) ctx.lineTo(run.pts[i], run.pts[i + 1]);
+            ctx.stroke();
+          }
+        }
+        run = null;
+      };
+      for (let i = 0; i + 3 < f.length; i += 2) {
+        const ax = f[i], az = f[i + 1], bx = f[i + 2], bz = f[i + 3];
+        const dx = bx - ax, dz = bz - az;
+        const L2 = dx * dx + dz * dz || 1;
+        let reach = 0;
+        for (const sh of shops) {
+          const t = Math.max(0, Math.min(1, ((sh[0] - ax) * dx + (sh[1] - az) * dz) / L2));
+          const d = Math.hypot(ax + t * dx - sh[0], az + t * dz - sh[1]);
+          if (d < l.w / 2 + 25) reach = Math.max(reach, d);
+        }
+        if (reach > 0) {
+          if (!run) run = { pts: [ax, az], reach: 0 };
+          run.pts.push(bx, bz);
+          run.reach = Math.max(run.reach, reach);
+        } else flush();
+      }
+      flush();
+    }
+    g.restore();
+    m.restore();
+  }
 
   for (const a of area.areas) {
     const kind = a.kind === 'paved' && PAVER_SURFACES.test(a.surface || '') ? 'pavers' : a.kind;
@@ -362,6 +415,21 @@ function paint(area, E, px, trees) {
   }
   g.fill('evenodd');
   g.restore();
+
+  // The same soft shade along the rims of sunken creek channels (water.js).
+  if (openings.length) {
+    g.save();
+    g.shadowColor = 'rgba(25,30,22,0.45)';
+    g.shadowBlur = 1.6 * s;
+    g.fillStyle = 'rgba(60,62,55,0.45)';
+    g.beginPath();
+    for (const ring of openings) {
+      ring.forEach(([x, z], i) => (i ? g.lineTo(x, z) : g.moveTo(x, z)));
+      g.closePath();
+    }
+    g.fill();
+    g.restore();
+  }
 
   // Mulch rings at the trunks.
   for (const t of trees) {

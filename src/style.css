@@ -87,6 +87,7 @@ kbd {
   border-radius: 50%; background: rgba(255, 255, 255, 0.85); pointer-events: none;
 }
 #fly-buttons { position: fixed; right: 18px; bottom: 100px; display: flex; flex-direction: column; gap: 10px; }
+#btn-jump { position: fixed; right: 18px; bottom: 100px; width: 64px; height: 64px; border-radius: 50%; font-size: 15px; font-weight: 600; }
 #fly-buttons button { width: 56px; height: 56px; font-size: 20px; border-radius: 50%; }
 
 /* ---- overlay ---- */
@@ -109,6 +110,9 @@ kbd {
 .mouse { font-weight: 600; }
 .places { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; color: #4a5060; }
 .places button { background: #eef0f4; }
+.styles { margin: 16px 0 0; padding: 0; border: 0; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 14px; color: #333; }
+.styles legend { float: left; font-weight: 600; margin-right: 4px; padding: 0; }
+.styles label { display: flex; gap: 5px; align-items: center; }
 .options { margin-top: 16px; display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; color: #333; }
 .options label { display: flex; gap: 6px; align-items: center; }
 
@@ -125,4 +129,7 @@ body.touch #crosshair { display: none; }
   #label .name { font-size: 17px; }
   #toolbar { bottom: 34px; right: 8px; max-width: 60vw; }
   #toolbar button { padding: 7px 9px; font-size: 13px; }
+  /* The toolbar wraps to two rows here; keep the round buttons clear of it. */
+  #btn-jump, #fly-buttons { bottom: 132px; right: 12px; }
+  #label { bottom: 270px; }
 }

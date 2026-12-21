@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { buildWorld } from './scene/world.js';
 import { Environment } from './scene/sky.js';
+import { STYLES, STYLE_IDS, setStyleUniforms } from './scene/styles.js';
+import { PostPass } from './scene/post.js';
 import { Collider, viewpointFor } from './collision.js';
 import { Player, RADIUS } from './controls/player.js';
 import { Minimap } from './hud/minimap.js';
@@ -21,10 +23,13 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPre
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.NeutralToneMapping; // rolls off bright highlights, keeps colours true
+renderer.info.autoReset = false; // the stylized looks render twice a frame; count both
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(isTouch ? 70 : 62, window.innerWidth / window.innerHeight, 0.1, 4000);
 const env = new Environment(scene, renderer, { quality });
+// Outlines, grading and tilt-shift for the Anime and Toy styles (Realistic renders directly).
+const post = new PostPass(renderer, { samples: isTouch ? 0 : 4 });
 
 // ---------- app state ----------
 
@@ -32,7 +37,16 @@ const player = new Player(camera, canvas, { touch: isTouch });
 const minimap = new Minimap($('minimap'));
 const label = new BuildingLabel($('label'), camera);
 
-const state = { area: null, world: null, collider: null, proj: null, night: false, loading: false };
+const savedStyle = localStorage.getItem('style');
+const state = {
+  area: null,
+  world: null,
+  collider: null,
+  proj: null,
+  night: false,
+  loading: false,
+  style: STYLES[savedStyle] ? savedStyle : 'realistic',
+};
 
 function setStatus(text, isError = false) {
   const el = $('status');
@@ -51,6 +65,7 @@ function showArea(area, spawn) {
     quality,
     anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()),
     antialias: !isTouch,
+    look: STYLES[state.style].textures,
   });
   scene.add(world.group);
 
@@ -251,6 +266,12 @@ $('btn-start').addEventListener('click', start);
 $('btn-menu').addEventListener('click', pause);
 $('btn-fly').addEventListener('click', () => player.toggleFly());
 $('btn-night').addEventListener('click', toggleNight);
+$('btn-style').addEventListener('click', cycleStyle);
+document.querySelectorAll('input[name="style"]').forEach((el) =>
+  el.addEventListener('change', () => {
+    if (el.checked) applyStyle(el.value);
+  }),
+);
 $('btn-link').addEventListener('click', async () => {
   const link = currentLink();
   history.replaceState(null, '', link);
@@ -302,6 +323,7 @@ window.addEventListener('keydown', (e) => {
     }
     $('search-input').focus();
   } else if (e.code === 'KeyN' && player.enabled) toggleNight();
+  else if (e.code === 'KeyV' && player.enabled) cycleStyle();
   else if (e.key === 'Escape' && !player.locked && performance.now() - pausedAt > 400) (overlay.hidden ? pause() : start());
   else if (e.key === '`') toggleFps();
 });
@@ -338,6 +360,7 @@ move.addEventListener('input', () => {
 player.onModeChange = (mode) => {
   $('btn-fly').setAttribute('aria-pressed', String(mode === 'fly'));
   $('fly-buttons').hidden = mode !== 'fly';
+  $('btn-jump').hidden = mode === 'fly';
 };
 
 if (isTouch) {
@@ -349,6 +372,10 @@ if (isTouch) {
   };
   hold($('btn-up'), 1);
   hold($('btn-down'), -1);
+  $('btn-jump').addEventListener('touchstart', (e) => {
+    player.jumpQueued = true;
+    e.preventDefault();
+  }, { passive: false });
 }
 
 function toggleNight() {
@@ -362,10 +389,35 @@ function applyLighting() {
   if (state.world) state.world.setNight(state.night);
 }
 
+/** Switches the render style: lighting and outlines are instant, painted textures take a moment. */
+function applyStyle(id) {
+  if (!STYLES[id]) id = 'realistic';
+  state.style = id;
+  const S = STYLES[id];
+  setStyleUniforms(S);
+  renderer.toneMappingExposure = S.exposure;
+  if (S.post) post.configure(S.post);
+  if (state.world) state.world.setLook(S.textures);
+  env.setStyle(id);
+  applyLighting();
+  localStorage.setItem('style', id);
+  $('btn-style').innerHTML = `${S.label} <kbd>V</kbd>`;
+  $('btn-style').title = `Render style: ${S.label} (V to change)`;
+  document.querySelectorAll('input[name="style"]').forEach((el) => (el.checked = el.value === id));
+}
+
+function cycleStyle() {
+  applyStyle(STYLE_IDS[(STYLE_IDS.indexOf(state.style) + 1) % STYLE_IDS.length]);
+  setStatus(`Style: ${STYLES[state.style].label}`);
+  setTimeout(() => setStatus(''), 2000);
+}
+applyStyle(state.style);
+
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  post.setSize();
 });
 
 // ---------- main loop ----------
@@ -386,7 +438,9 @@ renderer.setAnimationLoop((now) => {
   }
   if (player.enabled) label.update(now);
   minimap.draw(player.pos.x, player.pos.z, player.yaw);
-  renderer.render(scene, camera);
+  renderer.info.reset();
+  if (STYLES[state.style].post) post.render(scene, camera, dt, player.mode === 'fly' ? 1 : 0);
+  else renderer.render(scene, camera);
 
   frames++;
   fpsT += dt;
@@ -403,4 +457,4 @@ renderer.setAnimationLoop((now) => {
 boot();
 
 // Handle for debugging and automated checks: open the page with ?debug.
-if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, renderer, scene, env };
+if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, applyStyle, renderer, scene, env, post };

@@ -9,7 +9,7 @@ import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
 import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures } from './textures.js';
-import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney } from './features.js';
+import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney, sideOf } from './features.js';
 
 const col = (hex) => new THREE.Color(hex);
 const TRIM = {
@@ -84,13 +84,15 @@ function wallTint(b, style, r) {
 }
 
 /** Builds every visible building and part. Returns { group, setNight, triangles, circles }. */
-export function buildBuildings(area, { anisotropy = 4, quality = 'high' } = {}) {
-  const textures = makeFacadeTextures(anisotropy, quality === 'high' ? 2 : 1);
-  const roofTex = makeRoofTextures(anisotropy);
-  const roofs = { flat: new GeoBuilder(), pitched: new GeoBuilder() };
+export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
+  const scale = quality === 'high' ? 2 : 1;
+  const textures = makeFacadeTextures(anisotropy, scale, { look });
+  const roofTex = makeRoofTextures(anisotropy, { look });
+  const roofs = { flat: new GeoBuilder(), pitched: new GeoBuilder(), metal: new GeoBuilder() };
   const roofMats = {
     flat: new THREE.MeshLambertMaterial({ map: roofTex.flat, vertexColors: true }),
     pitched: new THREE.MeshLambertMaterial({ map: roofTex.shingle, vertexColors: true }),
+    metal: new THREE.MeshLambertMaterial({ map: roofTex.metal, vertexColors: true }),
   };
   const facadeB = {};
   const masonryB = {};
@@ -115,18 +117,20 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high' } = {}) 
   const group = new THREE.Group();
   group.name = 'buildings';
   let triangles = B.plain.triangles;
-  const facadeMats = [];
+  const facadeMats = {};
+  const masonryMats = {};
   for (const [style, gb] of Object.entries(facadeB)) {
     const t = textures[style];
     const mat = new THREE.MeshLambertMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true });
-    facadeMats.push(mat);
+    facadeMats[style] = mat;
     triangles += gb.triangles;
     const m = gb.mesh(mat, { name: `facade-${style}` });
     if (m) group.add(m);
   }
   for (const [style, gb] of Object.entries(masonryB)) {
     triangles += gb.triangles;
-    const m = gb.mesh(new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true }), { name: `masonry-${style}` });
+    masonryMats[style] = new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true });
+    const m = gb.mesh(masonryMats[style], { name: `masonry-${style}` });
     if (m) group.add(m);
   }
   const pm = B.plain.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), { name: 'building-trim-doors' });
@@ -142,12 +146,36 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high' } = {}) 
     if (t.plainMap && !masonryB[style]) t.plainMap.dispose();
   }
 
+  let current = look;
   return {
     group,
     triangles,
     circles: B.circles,
     setNight(night) {
-      for (const m of facadeMats) m.emissiveIntensity = night ? 0.95 : 0;
+      for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
+    },
+    /** Swaps facade and roof textures to the 'detailed' or 'clean' (painted) look. Night maps stay. */
+    setLook(next) {
+      if (next === current) return;
+      current = next;
+      const used = new Set([...Object.keys(facadeMats), ...Object.keys(masonryMats)]);
+      const tex = makeFacadeTextures(anisotropy, scale, { look: next, only: used });
+      for (const [style, t] of Object.entries(tex)) {
+        if (facadeMats[style]) {
+          facadeMats[style].map.dispose();
+          facadeMats[style].map = t.map;
+        } else t.map.dispose();
+        if (masonryMats[style]) {
+          masonryMats[style].map.dispose();
+          masonryMats[style].map = t.plainMap;
+        } else t.plainMap?.dispose();
+        t.emissiveMap.dispose();
+      }
+      const rt = makeRoofTextures(anisotropy, { look: next });
+      for (const [kind, key] of [['flat', 'flat'], ['pitched', 'shingle'], ['metal', 'metal']]) {
+        roofMats[kind].map.dispose();
+        roofMats[kind].map = rt[key];
+      }
     },
   };
 }
@@ -214,6 +242,12 @@ function addBuilding(b, B) {
   const baseStyle = baseH ? (FACADES[look.base.wall] ? look.base.wall : 'rubble') : null;
   const facadeOf = (st) => (b.canopy ? plain : B.facade(st));
   const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
+  const pitchedB = look.roofMaterial === 'metal' ? roofs.metal : roofs.pitched;
+  /** Wall style for a wall facing outward along n: the look's style for that side, or the building's. */
+  const styleFor = (n) => {
+    const st = look.sides?.[sideOf(n)];
+    return st && FACADES[st] ? st : style;
+  };
 
   // Window floors for the main (above-base) wall, honouring the mapped or researched count.
   const mainY0 = min + baseH;
@@ -225,12 +259,23 @@ function addBuilding(b, B) {
     floorH = mainH / floors;
   }
   const v = (y) => (y - mainY0) / floorH / FLOORS;
-  /** Wall with whole window bays (or plain wall when too short for a window). */
-  const facadeWall = (st, p, q, y0, y1, n, tintC = tint, vf = v) => {
+  /**
+   * Wall with whole window bays (or plain wall when too short for a window). `acc` is how far
+   * along its ring the wall starts, for styles whose pattern runs on around corners.
+   */
+  const facadeWall = (st, p, q, y0, y1, n, tintC = tint, vf = v, acc = null) => {
     const sp = FACADES[st];
     const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    if (len < sp.bay * 0.55) facadeOf(st).wall(p, q, y0, y1, tintC, n, PLAIN_U[0], PLAIN_U[1], vf(y0), vf(y1));
-    else {
+    if (sp.continuous && acc != null) {
+      const k = 1 / (sp.bay * BAYS);
+      facadeOf(st).wall(p, q, y0, y1, tintC, n, acc * k, (acc + len) * k, vf(y0), vf(y1));
+    } else if (len < sp.bay * 0.55) facadeOf(st).wall(p, q, y0, y1, tintC, n, PLAIN_U[0], PLAIN_U[1], vf(y0), vf(y1));
+    else if (sp.fixed) {
+      // A researched facade: true scale, centred on the wall, so it stays symmetric and no window is cut at a corner.
+      const T = sp.bay * BAYS;
+      const off = 0.5 - len / (2 * T);
+      facadeOf(st).wall(p, q, y0, y1, tintC, n, off, off + len / T, vf(y0), vf(y1));
+    } else {
       const bays = Math.max(1, Math.round(len / sp.bay));
       facadeOf(st).wall(p, q, y0, y1, tintC, n, uOff, uOff + bays / BAYS, vf(y0), vf(y1));
     }
@@ -240,27 +285,38 @@ function addBuilding(b, B) {
     const plinthH = baseH ? 0 : look.plinth ?? 0.85;
     const hasPlinth = plinthH > 0 && min < 0.5 && wallH > 4 && !['glass', 'parking', 'industrial'].includes(style);
     const plinthC = col(look.plinthColor || PLINTH[style]);
-    const corniceY = tall && flatRoof && !look.eave ? wallTop - 0.55 : wallTop;
+    const parapetOK = look.parapet !== false;
+    const corniceY = tall && flatRoof && !look.eave && parapetOK ? wallTop - 0.55 : wallTop;
     const baseTint = look.base?.tint ? col(look.base.tint) : neutral;
     const vb = (y) => (y - min) / Math.max(baseH, 0.1) / FLOORS;
 
+    const basePlain = !!look.base?.plain;
+    const [bsu, bsv] = baseH ? [1 / (FACADES[baseStyle].bay * BAYS), 1 / (FACADES[baseStyle].floor * FLOORS)] : [0, 0];
     rings.forEach((ring, ri) => {
       const normals = edgeNormals(ring, ri > 0);
+      let acc = 0;
       for (let i = 0; i < ring.length; i++) {
         const p = ring[i];
         const q = ring[(i + 1) % ring.length];
         const n = normals[i];
+        const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
         let y0 = min;
         if (hasPlinth) {
           plain.wall(p, q, y0, y0 + plinthH, plinthC, n);
           y0 += plinthH;
         }
         if (baseH) {
-          facadeWall(baseStyle, p, q, y0, mainY0, n, baseTint, vb);
+          // A window-free base (e.g. behind an arcade) uses the style's plain masonry map.
+          if (basePlain) B.masonry(baseStyle).wall(p, q, y0, mainY0, baseTint, n, acc * bsu, (acc + len) * bsu, (y0 - min) * bsv, (mainY0 - min) * bsv);
+          else facadeWall(baseStyle, p, q, y0, mainY0, n, baseTint, vb, acc);
           y0 = mainY0;
         }
         if (b.canopy) plain.wall(p, q, y0, wallTop, trim, n);
-        else facadeWall(style, p, q, y0, corniceY, n);
+        else {
+          const st = styleFor(n);
+          facadeWall(st, p, q, y0, corniceY, n, st === style ? tint : neutral, v, acc);
+        }
+        acc += len;
       }
     });
 
@@ -289,7 +345,7 @@ function addBuilding(b, B) {
         parapet = true;
         ridgeY = wallTop + eh;
       }
-    } else if (tall && flatRoof) {
+    } else if (tall && flatRoof && parapetOK) {
       // Projecting cornice, then a parapet with a coping and an inner face.
       const capY = wallTop + 0.75;
       rings.forEach((ring, ri) => {
@@ -321,7 +377,8 @@ function addBuilding(b, B) {
       ridgeY = capY;
       if (!look.wall) addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
     } else if (tall && !flatRoof && !/dome|onion|round/.test(shape) && look.cornice !== false) {
-      band(plain, [outer], wallTop - 0.45, 0.45, 0.18, trim); // cornice under the eaves
+      const ch = look.cornice?.h ?? 0.45;
+      band(plain, [outer], wallTop - ch, ch, look.cornice?.out ?? 0.18, trim); // cornice under the eaves
     }
 
     if (min > 0.5 && !b.roofOnly) plain.cap(rings, min, tint.clone().multiplyScalar(0.6), false);
@@ -344,7 +401,7 @@ function addBuilding(b, B) {
       const j = (i + 1) % eave.length;
       const n = normals[i];
       const [ua, ub, uc] = slopeUVs(eave[i], eave[j], [[apex[0], apex[2]]], n, roofH);
-      roofs.pitched.tri([eave[i][0], wallTop, eave[i][1]], [eave[j][0], wallTop, eave[j][1]], apex, roofC, [n[0], 0.8, n[1]], ua, ub, uc[0]);
+      pitchedB.tri([eave[i][0], wallTop, eave[i][1]], [eave[j][0], wallTop, eave[j][1]], apex, roofC, [n[0], 0.8, n[1]], ua, ub, uc[0]);
     }
     if (eave !== outer) addSoffit(plain, outer, eave, wallTop, trim);
     ridgeY = wallTop + roofH;
@@ -357,10 +414,10 @@ function addBuilding(b, B) {
       const j = (i + 1) % eave.length;
       const n = normals[i];
       const [ua, ub, [uc, ud]] = slopeUVs(eave[i], eave[j], [ridge[j], ridge[i]], n, roofH + 0.05);
-      roofs.pitched.quad([eave[i][0], wallTop - 0.05, eave[i][1]], [eave[j][0], wallTop - 0.05, eave[j][1]], [ridge[j][0], ridgeY, ridge[j][1]], [ridge[i][0], ridgeY, ridge[i][1]], roofC, [n[0], 1, n[1]], [ua, ub, uc, ud]);
+      pitchedB.quad([eave[i][0], wallTop - 0.05, eave[i][1]], [eave[j][0], wallTop - 0.05, eave[j][1]], [ridge[j][0], ridgeY, ridge[j][1]], [ridge[i][0], ridgeY, ridge[i][1]], roofC, [n[0], 1, n[1]], [ua, ub, uc, ud]);
     }
     const courts = holes.length && holes.every((h) => h.every(([x, z]) => pointInRing(x, z, ridge))) ? holes : [];
-    roofs.flat.cap([ridge, ...courts], ridgeY, roofC.clone().multiplyScalar(shape === 'mansard' ? 0.85 : 0.92));
+    (look.roofMaterial === 'metal' ? pitchedB : roofs.flat).cap([ridge, ...courts], ridgeY, roofC.clone().multiplyScalar(shape === 'mansard' ? 0.85 : 0.92));
     courts.forEach((h) => {
       // Light-well walls up to the flat top of the roof.
       const nh = edgeNormals(h, true);
@@ -373,7 +430,7 @@ function addBuilding(b, B) {
 
   const ctx = {
     plain,
-    roofs,
+    roofs: pitchedB === roofs.pitched ? roofs : { ...roofs, pitched: pitchedB },
     circles: B.circles,
     masonry: B.masonry,
     style,
@@ -384,7 +441,7 @@ function addBuilding(b, B) {
     alignYaw: (x, z) => alignYaw(outer, x, z),
     facadeWall: (st, p, q, y0, y1, n) => facadeWall(st, p, q, y0, y1, n, st === style ? tint : neutral),
   };
-  const info = { outer, wallTop, min, cx, cz, ridgeY, roofH, roofRun: inset ? inset.d + 0.35 : 0 };
+  const info = { outer, wallTop, min, cx, cz, ridgeY, roofH, roofRun: inset ? inset.d + 0.35 : 0, roofRing: inset ? roofRing : null };
   if (look.chimneys?.count && inset) {
     // Evenly along the longest wall, set back onto the upper part of the roof.
     const normals = edgeNormals(outer);

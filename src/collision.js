@@ -2,20 +2,22 @@
 // The ground is flat, so no physics engine is needed: push the circle out of
 // any wall segment it overlaps. Tree trunks and poles are circles; benches,
 // fences and hedges are extra segments. Everything is bucketed in a uniform grid.
+// Low obstacles carry their height, so a jump whose feet clear the top passes over.
 
 const CELL = 16; // meters
 
 export class Collider {
   /**
    * @param {Array} buildings area.buildings (flat [x,z,...] rings)
-   * @param {object} opts { circles: [[x, z, r]], segments: [[ax, az, bx, bz]] } for smaller obstacles
+   * @param {object} opts { circles: [[x, z, r, top?]], segments: [[ax, az, bx, bz, top?]] } for smaller obstacles;
+   *   `top` is the obstacle's height in meters (default: too tall to jump)
    */
   constructor(buildings, { eyeHeight = 1.7, circles = [], segments = [] } = {}) {
-    this.segs = []; // [ax, az, bx, bz]
+    this.segs = []; // [ax, az, bx, bz, top]
     this.grid = new Map(); // cell key -> segment indices
     this.polyGrid = new Map(); // cell key -> building indices (for inside tests)
     this.polys = [];
-    this.circles = []; // [x, z, r]
+    this.circles = []; // [x, z, r, top]
     this.circleGrid = new Map();
 
     buildings.forEach((b) => {
@@ -34,19 +36,19 @@ export class Collider {
       const [x0, z0, x1, z1] = this.polys[pi].bbox;
       this.forCells(x0, z0, x1, z1, (k) => push(this.polyGrid, k, pi));
     });
-    for (const [ax, az, bx, bz] of segments) this.addSeg(ax, az, bx, bz);
-    for (const [x, z, r] of circles) this.addCircle(x, z, r);
+    for (const [ax, az, bx, bz, top] of segments) this.addSeg(ax, az, bx, bz, top);
+    for (const [x, z, r, top] of circles) this.addCircle(x, z, r, top);
   }
 
-  addCircle(x, z, r) {
+  addCircle(x, z, r, top = Infinity) {
     const idx = this.circles.length;
-    this.circles.push([x, z, r]);
+    this.circles.push([x, z, r, top]);
     this.forCells(x - r, z - r, x + r, z + r, (k) => push(this.circleGrid, k, idx));
   }
 
-  addSeg(ax, az, bx, bz) {
+  addSeg(ax, az, bx, bz, top = Infinity) {
     const idx = this.segs.length;
-    this.segs.push([ax, az, bx, bz]);
+    this.segs.push([ax, az, bx, bz, top]);
     this.forCells(Math.min(ax, bx), Math.min(az, bz), Math.max(ax, bx), Math.max(az, bz), (k) => push(this.grid, k, idx));
   }
 
@@ -55,8 +57,8 @@ export class Collider {
       for (let cz = Math.floor(z0 / CELL); cz <= Math.floor(z1 / CELL); cz++) fn(`${cx},${cz}`);
   }
 
-  /** Pushes a circle at (x, z) out of nearby walls. Returns [x, z]. */
-  resolve(x, z, r) {
+  /** Pushes a circle at (x, z) out of nearby walls, ignoring obstacles lower than `feet` (m). Returns [x, z]. */
+  resolve(x, z, r, feet = 0) {
     for (let iter = 0; iter < 4; iter++) {
       let moved = false;
       const seen = new Set();
@@ -64,7 +66,8 @@ export class Collider {
         for (const si of this.grid.get(k) || []) {
           if (seen.has(si)) continue;
           seen.add(si);
-          const [ax, az, bx, bz] = this.segs[si];
+          const [ax, az, bx, bz, top] = this.segs[si];
+          if (top <= feet) continue;
           const dx = bx - ax;
           const dz = bz - az;
           const len2 = dx * dx + dz * dz || 1e-9;
@@ -95,7 +98,8 @@ export class Collider {
         for (const ci of this.circleGrid.get(k) || []) {
           if (seenC.has(ci)) continue;
           seenC.add(ci);
-          const [cx, cz, cr] = this.circles[ci];
+          const [cx, cz, cr, top] = this.circles[ci];
+          if (top <= feet) continue;
           let ox = x - cx;
           let oz = z - cz;
           const d = Math.hypot(ox, oz);
@@ -122,11 +126,12 @@ export class Collider {
   /**
    * Moves from (x, z) by (dx, dz) in steps no longer than the radius,
    * so fast movement (sprinting, low frame rate) can't tunnel through thin walls.
+   * `feet` is how high the player's feet are (when jumping).
    */
-  move(x, z, dx, dz, r) {
+  move(x, z, dx, dz, r, feet = 0) {
     const dist = Math.hypot(dx, dz);
     const steps = Math.max(1, Math.ceil(dist / (r * 0.8)));
-    for (let i = 0; i < steps; i++) [x, z] = this.resolve(x + dx / steps, z + dz / steps, r);
+    for (let i = 0; i < steps; i++) [x, z] = this.resolve(x + dx / steps, z + dz / steps, r, feet);
     return [x, z];
   }
 

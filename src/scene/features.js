@@ -7,6 +7,8 @@
 //
 // Features attach to a wall by compass side ("N", "SE"...) and an offset along
 // it, or by a point `at` in local metres; towers, turrets and cupolas sit at `at`.
+// Also: half-round roof windows (lunettes), low arcades, skylight bands on a roof
+// slope, free-standing posts under a canopy, and plain horizontal bands.
 
 import * as THREE from 'three';
 import { edgeNormals, offsetRing, signedArea } from './geo.js';
@@ -23,6 +25,11 @@ const DEG = Math.PI / 180;
 const S2 = Math.SQRT1_2;
 const COMPASS = { N: [0, -1], NE: [S2, -S2], E: [1, 0], SE: [S2, S2], S: [0, 1], SW: [-S2, S2], W: [-1, 0], NW: [-S2, -S2] };
 const DARK = new THREE.Color('#1d1a18');
+
+/** The compass side ('N', 'E', 'S' or 'W') an outward wall normal [nx, nz] faces most. */
+export function sideOf(n) {
+  return Math.abs(n[0]) > Math.abs(n[1]) ? (n[0] > 0 ? 'E' : 'W') : n[1] > 0 ? 'S' : 'N';
+}
 const GLASS = new THREE.Color('#2f3c45');
 
 /**
@@ -510,7 +517,7 @@ function chimneys(ctx, spec, info) {
 
 export function addChimney(ctx, x, z, spec, info) {
   const w = spec.w ?? 1.3, d = spec.d ?? 2.2;
-  const yaw = ctx.alignYaw(x, z);
+  const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(x, z);
   const y1 = (info.ridgeY ?? info.wallTop) + (spec.h ?? 2.5);
   const ring = rect(x, z, w, d, yaw);
   masonryPrism(ctx, spec.wall || ctx.chimneyStyle || ctx.style, ring, info.wallTop - 0.5, y1);
@@ -524,7 +531,178 @@ export function addChimney(ctx, x, z, spec, info) {
   }
 }
 
-export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys };
+/**
+ * Lunette: a big half-round window standing on the eave of a pitched roof, in a dark
+ * frame, with a curved metal hood running back until it is buried in the roof.
+ */
+function lunette(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F || !info.roofRun) return;
+  const g = ctx.plain;
+  const R = spec.radius ?? 2.5;
+  const y0 = (spec.y ?? info.wallTop) + 0.05;
+  const k = info.roofH / info.roofRun;
+  const Ro = R + (spec.frameWidth ?? 0.32);
+  const depth = (Ro + 0.4) / Math.max(k, 0.15) + 0.8;
+  const w = 0.05; // window plane, just proud of the wall line
+  const frameC = C(spec.frame || '#3b3936');
+  const bar = C(spec.bars || '#f1efe9');
+  const roofC = C(spec.roofColor || ctx.roofC);
+  const seg = 18;
+  const arc = (rad, a, ww) => F.P(rad * Math.cos(a), y0 + rad * Math.sin(a), ww);
+  for (let i = 0; i < seg; i++) {
+    const a0 = (Math.PI * i) / seg, a1 = (Math.PI * (i + 1)) / seg;
+    g.tri(F.P(0, y0, w), arc(R, a0, w), arc(R, a1, w), GLASS, F.N);
+    g.quad(arc(R, a0, w + 0.03), arc(Ro, a0, w + 0.03), arc(Ro, a1, w + 0.03), arc(R, a1, w + 0.03), frameC, F.N);
+    const am = (a0 + a1) / 2;
+    const out = [F.t[0] * Math.cos(am) + F.n[0] * 0, Math.sin(am), F.t[1] * Math.cos(am)];
+    g.quad(arc(Ro, a1, w + 0.03), arc(Ro, a0, w + 0.03), arc(Ro, a0, -depth), arc(Ro, a1, -depth), roofC, out);
+  }
+  // Muntins: upright bars and one cross bar.
+  for (const f of [-0.66, -0.33, 0, 0.33, 0.66]) {
+    const u = f * R, h = Math.sqrt(Math.max(0, R * R - u * u));
+    g.quad(F.P(u - 0.045, y0, w + 0.02), F.P(u + 0.045, y0, w + 0.02), F.P(u + 0.045, y0 + h, w + 0.02), F.P(u - 0.045, y0 + h, w + 0.02), bar, F.N);
+  }
+  const yb = y0 + R * 0.42, hb = Math.sqrt(R * R - (R * 0.42) ** 2);
+  g.quad(F.P(-hb, yb - 0.045, w + 0.02), F.P(hb, yb - 0.045, w + 0.02), F.P(hb, yb + 0.045, w + 0.02), F.P(-hb, yb + 0.045, w + 0.02), bar, F.N);
+  boxF(g, F, 0, y0 - 0.2, w, 2 * Ro + 0.2, 0.22, 0.3, frameC); // sill
+}
+
+/**
+ * Arcade: a row of low (segmental) arched openings across the foot of a wall,
+ * dark and recessed-looking, with glazed doors at the back.
+ */
+function arcade(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const k = Math.max(1, spec.count ?? 3);
+  const total = Math.min(spec.width ?? F.len * 0.8, F.len - 0.6);
+  const gap = spec.gap ?? 1.0;
+  const ow = (total - (k - 1) * gap) / k;
+  const y0 = spec.y ?? 0;
+  const H = spec.height ?? 3.6;
+  const rise = clamp(spec.rise ?? ow * 0.22, 0.2, ow / 2);
+  const ringC = spec.color ? C(spec.color) : null;
+  for (let j = 0; j < k; j++) segmentalOpening(ctx.plain, F, -total / 2 + ow / 2 + j * (ow + gap), ow, y0, H, rise, ringC);
+}
+
+function segmentalOpening(g, F, uc, ow, y0, H, rise, ringC) {
+  const half = ow / 2;
+  const r = (half * half + rise * rise) / (2 * rise);
+  const spring = H - rise;
+  const cy = H - r;
+  const phi = Math.asin(Math.min(1, half / r));
+  const seg = 12;
+  const w = 0.05;
+  g.quad(F.P(uc - half, y0, w), F.P(uc + half, y0, w), F.P(uc + half, spring, w), F.P(uc - half, spring, w), DARK, F.N);
+  const pt = (rad, t, ww) => F.P(uc + rad * Math.sin(t), cy + rad * Math.cos(t), ww);
+  for (let i = 0; i < seg; i++) {
+    const t0 = -phi + (2 * phi * i) / seg, t1 = -phi + (2 * phi * (i + 1)) / seg;
+    g.tri(F.P(uc, spring, w), pt(r, t1, w), pt(r, t0, w), DARK, F.N);
+    if (ringC) g.quad(pt(r, t0, w + 0.02), pt(r, t1, w + 0.02), pt(r + 0.35, t1, w + 0.02), pt(r + 0.35, t0, w + 0.02), ringC, F.N);
+  }
+  // Glazed doors and side lights at the back of the opening.
+  const gw = ow - 0.9, gh = Math.min(spring - y0 - 0.15, 3.0);
+  if (gw > 0.6 && gh > 1.6) {
+    g.quad(F.P(uc - gw / 2, y0, w + 0.01), F.P(uc + gw / 2, y0, w + 0.01), F.P(uc + gw / 2, y0 + gh, w + 0.01), F.P(uc - gw / 2, y0 + gh, w + 0.01), GLASS, F.N);
+    const frame = C('#55524c');
+    const n = Math.max(2, Math.round(gw / 1.2));
+    for (let i = 0; i <= n; i++) {
+      const u = uc - gw / 2 + (i * gw) / n;
+      g.quad(F.P(u - 0.04, y0, w + 0.02), F.P(u + 0.04, y0, w + 0.02), F.P(u + 0.04, y0 + gh, w + 0.02), F.P(u - 0.04, y0 + gh, w + 0.02), frame, F.N);
+    }
+    g.quad(F.P(uc - gw / 2, y0 + gh - 0.06, w + 0.02), F.P(uc + gw / 2, y0 + gh - 0.06, w + 0.02), F.P(uc + gw / 2, y0 + gh, w + 0.02), F.P(uc - gw / 2, y0 + gh, w + 0.02), frame, F.N);
+  }
+}
+
+/**
+ * Skylight: a band of glass panels on the roof slopes facing `side`, `from`..`to`
+ * metres in from the walls (plan distance), trimmed `trim` metres short of the ends.
+ */
+function skylight(ctx, spec, info) {
+  const ring = info.roofRing;
+  if (!ring || !info.roofRun) return;
+  const d0 = spec.from ?? 0.8, d1 = spec.to ?? 3.2;
+  const A = offsetRing(ring, -d0), Bn = offsetRing(ring, -d1);
+  if (!A || !Bn) return;
+  const k = (info.roofH + 0.05) / info.roofRun;
+  const y = (d) => info.wallTop - 0.05 + k * (d + 0.35) + 0.05;
+  const want = COMPASS[spec.side || 'S'];
+  const normals = edgeNormals(ring);
+  const glassC = C(spec.color || '#2f4d5c');
+  const frameC = C(spec.frame || '#c7cdcc');
+  const n = ring.length;
+  const facing = [];
+  for (let i = 0; i < n; i++) if (normals[i][0] * want[0] + normals[i][1] * want[1] >= 0.7) facing.push(i);
+  if (!facing.length) return;
+  // Walk the facing edges in ring order as one run, so `trim` applies to its two ends.
+  const lens = facing.map((i) => Math.hypot(A[(i + 1) % n][0] - A[i][0], A[(i + 1) % n][1] - A[i][1]));
+  const total = lens.reduce((a, b) => a + b, 0);
+  const trim = Math.min(spec.trim ?? 0, total / 3);
+  const pane = spec.pane ?? 1.5;
+  let s0 = 0;
+  facing.forEach((i, idx) => {
+    const j = (i + 1) % n;
+    const len = lens[idx];
+    const nn = normals[i];
+    const up = [nn[0] * k, 1, nn[1] * k];
+    const lo = Math.max(0, trim - s0) / len, hi = Math.min(1, (total - trim - s0) / len);
+    s0 += len;
+    if (hi <= lo) return;
+    const at = (r, t, d, lift) => {
+      const p = [r[i][0] + (r[j][0] - r[i][0]) * t, r[i][1] + (r[j][1] - r[i][1]) * t];
+      return [p[0], y(d) + lift, p[1]];
+    };
+    ctx.plain.quad(at(A, lo, d0, 0), at(A, hi, d0, 0), at(Bn, hi, d1, 0), at(Bn, lo, d1, 0), frameC, up);
+    const m = Math.max(1, Math.round(((hi - lo) * len) / pane));
+    for (let q = 0; q < m; q++) {
+      const t0 = lo + ((hi - lo) * (q + 0.07)) / m, t1 = lo + ((hi - lo) * (q + 0.93)) / m;
+      const dA = d0 + 0.12, dB = d1 - 0.12;
+      const P = (t, d) => {
+        const a = at(A, t, d0, 0), b = at(Bn, t, d1, 0);
+        const f = (d - d0) / (d1 - d0);
+        return [a[0] + (b[0] - a[0]) * f, y(d) + 0.04, a[2] + (b[2] - a[2]) * f];
+      };
+      ctx.plain.quad(P(t0, dA), P(t1, dA), P(t1, dB), P(t0, dB), glassC, up);
+    }
+  });
+}
+
+/** Free-standing posts (exposed steel columns) under a canopy part, along its outline set in by `inset`. */
+function posts(ctx, spec, info) {
+  const ring = offsetRing(info.outer, -(spec.inset ?? 0.5));
+  if (!ring) return;
+  const size = spec.size ?? 0.4;
+  const y0 = spec.y0 ?? 0, y1 = spec.y1 ?? info.min;
+  if (y1 - y0 < 0.5) return;
+  const c = C(spec.color || '#1f2123');
+  const normals = edgeNormals(ring);
+  const sides = spec.sides ? new Set(spec.sides) : null;
+  const spacing = spec.spacing ?? 12;
+  const placed = [];
+  for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length];
+    if (sides && !sides.has(sideOf(normals[i]))) continue;
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (len < 2) continue;
+    const yaw = Math.atan2(-(q[1] - p[1]), q[0] - p[0]);
+    const k = Math.max(1, Math.round(len / spacing));
+    for (let j = 0; j <= k; j++) {
+      const x = p[0] + ((q[0] - p[0]) * j) / k, z = p[1] + ((q[1] - p[1]) * j) / k;
+      if (placed.some(([px, pz]) => Math.hypot(px - x, pz - z) < spacing * 0.4)) continue;
+      placed.push([x, z]);
+      ctx.plain.box(x, y0, z, size, y1 - y0, size, yaw, c);
+      ctx.circles.push([x, z, size * 0.75]);
+    }
+  }
+}
+
+/** A plain horizontal band around the outline, e.g. the dark steel beam under an overhanging floor. */
+function plainBand(ctx, spec, info) {
+  band(ctx.plain, [info.outer], spec.y ?? info.min, spec.h ?? 0.5, spec.out ?? 0.06, C(spec.color || ctx.trim));
+}
+
+export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand };
 
 // ---------- wall details used by buildings.js ----------
 

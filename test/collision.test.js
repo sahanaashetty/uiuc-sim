@@ -65,6 +65,19 @@ test('tree trunks and benches block walking', () => {
   assert.ok(c.clearance(0, 2) <= 1.7 + 1e-6, 'clearance counts trunks');
 });
 
+test('a jump clears low obstacles but not tall ones', () => {
+  // A bench (0.85 m) across the path at z = 0, and a lamp post (no height: too tall) at x = 5.
+  const c = new Collider([], { segments: [[-1, 0, 1, 0, 0.85]], circles: [[5, 0, 0.2]] });
+  const [, zWalk] = c.move(0, 1, 0, -2, 0.35, 0);
+  assert.ok(zWalk >= 0.35 - 1e-6, `walking stops at the bench (z=${zWalk})`);
+  const [, zLow] = c.move(0, 1, 0, -2, 0.35, 0.5);
+  assert.ok(zLow >= 0.35 - 1e-6, 'feet below the top still bump');
+  const [, zJump] = c.move(0, 1, 0, -2, 0.35, 1.0);
+  assert.ok(Math.abs(zJump + 1) < 1e-6, `feet above the top pass over (z=${zJump})`);
+  const [xPost] = c.move(4, 0, 2, 0, 0.35, 1.0);
+  assert.ok(xPost <= 5 - 0.55 + 1e-6, `posts block even mid-jump (x=${xPost})`);
+});
+
 test('baked UIUC Quad: data sane, spawn open, Altgeld Hall present', () => {
   const area = JSON.parse(readFileSync(new URL('../public/data/uiuc-quad.json', import.meta.url), 'utf8'));
   assert.ok(area.buildings.length > 150);

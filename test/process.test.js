@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseLength, buildingHeights, lineKind, areaKind, makeProjection, bboxAround,
-  assembleRings, simplifyRing, processOverpass, treeFromTags, propKind, crossingStyle, PROP_KINDS,
+  assembleRings, simplifyRing, processOverpass, treeFromTags, propKind, crossingStyle, PROP_KINDS, shopKind,
 } from '../src/osm/process.js';
 
 test('parseLength handles meters, feet and junk', () => {
@@ -209,4 +209,71 @@ test('place files give buildings researched looks: type defaults, then per-build
   assert.equal(l.look.note, undefined, 'notes stay in the place file');
   assert.equal(byId(5).look, undefined, 'other building types keep generic looks');
   assert.ok(!(area.parts || []).some((p) => p.name === 'Old Tower'), 'parts can be skipped by name');
+});
+
+test('engineering additions: override parts, underground parts, waterways, bridges and storefronts', () => {
+  const center = { lat: 40, lon: -88 };
+  const proj = makeProjection(center.lat, center.lon);
+  const pt = (x, z) => {
+    const [lat, lon] = proj.toLatLon(x, z);
+    return { lat, lon };
+  };
+  const way = (id, tags, pts) => ({ type: 'way', id, tags, geometry: pts.map(([x, z]) => pt(x, z)) });
+  const square = (cx, cz, r) => [[cx - r, cz - r], [cx + r, cz - r], [cx + r, cz + r], [cx - r, cz + r], [cx - r, cz - r]];
+  const node = (id, x, z, tags) => ({ type: 'node', id, ...pt(x, z), tags });
+  const raw = {
+    elements: [
+      way(1, { building: 'university', name: 'Library' }, square(0, 0, 20)),
+      way(3, { building: 'yes' }, square(60, 0, 10)),
+      way(2, { 'building:part': 'yes', 'building:levels': '0', 'building:levels:underground': '1' }, square(60, 0, 5)),
+      way(5, { waterway: 'canal', name: 'Creek' }, [[-100, 80], [100, 80]]),
+      way(6, { waterway: 'stream', name: 'Creek', tunnel: 'culvert', layer: '-1' }, [[100, 80], [200, 80]]),
+      way(7, { man_made: 'bridge' }, square(0, 80, 4)),
+      way(8, { highway: 'tertiary' }, [[-100, 40], [100, 40]]),
+      node(9, 0, 25, { amenity: 'cafe', name: 'Bean There' }),
+      node(10, 300, 300, { shop: 'books', name: 'Far Away' }),
+    ],
+  };
+  const overrides = {
+    Library: {
+      parts: [
+        { outer: [[-20, -20], [0, -20], [0, 20], [-20, 20]], height: 25, wall: 'diaper' },
+        { outer: [[0, -20], [20, -20], [20, 20], [0, 20]], height: 15 },
+      ],
+    },
+    Creek: { channel: 'terraced' },
+  };
+  const a = processOverpass(raw, { center, name: 'Test', size: 1000, overrides });
+
+  const lib = a.buildings.find((b) => b.id === 'way/1');
+  assert.equal(lib.hasParts, 1, 'researched parts replace the outline');
+  const p1 = a.parts.find((p) => p.id === 'way/1#1');
+  assert.equal(p1.h, 25);
+  assert.equal(p1.look.wall, 'diaper');
+  assert.equal(a.parts.find((p) => p.id === 'way/1#2').h, 15);
+  assert.ok(!a.parts.some((p) => p.id === 'way/2'), 'an underground-only part is not drawn');
+
+  assert.equal(a.waterways.length, 2);
+  const open = a.waterways.find((w) => !w.tunnel);
+  assert.equal(open.kind, 'canal');
+  assert.equal(open.channel, 'terraced', 'bank style from the place file');
+  assert.equal(a.waterways.find((w) => w.tunnel).kind, 'stream');
+  assert.equal(a.bridges.length, 1);
+
+  assert.equal(a.shops.length, 1, 'a shop with no building nearby is not placed');
+  const [x, z, nx, nz, w, name, kind] = a.shops[0];
+  assert.equal(name, 'Bean There');
+  assert.equal(kind, 'food');
+  assert.ok(Math.abs(z - 20) < 0.2 && Math.abs(x) < 3, 'on the wall facing the street');
+  assert.ok(nz > 0.9, 'faces the street');
+  assert.ok(w >= 2.5 && w <= 6);
+});
+
+test('shop kinds', () => {
+  assert.equal(shopKind({ amenity: 'cafe' }), 'food');
+  assert.equal(shopKind({ amenity: 'pub' }), 'bar');
+  assert.equal(shopKind({ amenity: 'bank' }), 'bank');
+  assert.equal(shopKind({ shop: 'books' }), 'shop');
+  assert.equal(shopKind({ shop: 'vacant' }), null);
+  assert.equal(shopKind({ amenity: 'parking' }), null);
 });

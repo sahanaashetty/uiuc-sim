@@ -1,5 +1,5 @@
 // Builds the whole 3D scene for an area: painted ground with roads and paths,
-// detailed buildings, trees, and street furniture. Sky, lights and shadows
+// detailed buildings, trees, street furniture, storefronts, and creeks in sunken channels. Sky, lights and shadows
 // live in sky.js because they outlast any one area.
 
 import * as THREE from 'three';
@@ -7,16 +7,19 @@ import { buildBuildings, buildPickMesh } from './buildings.js';
 import { buildGround } from './ground.js';
 import { buildTrees } from './trees.js';
 import { buildProps } from './props.js';
+import { buildWater, inChannel, coveredByChannels, outsideChannels } from './water.js';
+import { buildShops } from './shops.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
+import { stylizeObject } from './styles.js';
 
 export { GROUND_COLORS } from './ground.js';
 
 /**
  * @param {object} area  processed area data (src/osm/process.js)
- * @param {object} opts  { quality: 'high' | 'low', anisotropy, antialias }
+ * @param {object} opts  { quality: 'high' | 'low', anisotropy, antialias, look: 'detailed' | 'clean' (textures for the render style) }
  */
-export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias = true } = {}) {
+export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias = true, look = 'detailed' } = {}) {
   const timings = {};
   let last = performance.now();
   const lap = (k) => {
@@ -24,43 +27,70 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
     timings[k] = Math.round(t - last);
     last = t;
   };
-  const trees = area.trees || [];
   const noise = makeNoiseTexture(256, 1820);
-  const treeLayer = buildTrees(trees, { quality, antialias });
+  const water = buildWater(area, { noise, look });
+  lap('water');
+  // Nothing stands in a creek: drop trees and props inside channel openings, cut fences
+  // that cross them, and leave their flat water paint off the ground (the channel draws it).
+  const plan = water.plan;
+  const dry = ([x, z]) => !inChannel(plan, x, z, 0.8);
+  const trees = (area.trees || []).filter(dry);
+  const site = plan.channels.length
+    ? {
+        ...area,
+        trees,
+        props: (area.props || []).filter(dry),
+        barriers: (area.barriers || []).flatMap((b) => outsideChannels(b.pts, plan).map((pts) => ({ ...b, pts }))),
+        areas: (area.areas || []).filter((a) => !(a.kind === 'water' && coveredByChannels(a.outer, plan))),
+      }
+    : area;
+  const treeLayer = buildTrees(trees, { quality, antialias, look });
   lap('trees');
-  const ground = buildGround(area, { quality, noise, anisotropy, trees, sunDir: SUN_DIR });
+  const ground = buildGround(site, { quality, noise, anisotropy, trees, sunDir: SUN_DIR, openings: plan.channels.map((c) => c.outline) });
   lap('ground');
-  const buildings = buildBuildings(area, { anisotropy, quality });
+  const buildings = buildBuildings(area, { anisotropy, quality, look });
   const pick = buildPickMesh(area.buildings);
   lap('buildings');
-  const props = buildProps(area, { quality });
+  const props = buildProps(site, { quality });
+  const shops = buildShops(area.shops || []);
   lap('props');
 
   const group = new THREE.Group();
   group.name = 'world';
-  group.add(ground.group, buildings.group, treeLayer.group, props.group);
+  group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group);
   if (pick.mesh) group.add(pick.mesh);
+  stylizeObject(group); // every material follows the render style's lighting (styles.js)
 
   return {
     group,
     pick,
-    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: props.segments },
-    triangles: buildings.triangles + treeLayer.triangles + props.triangles,
+    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments] },
+    triangles: buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles,
     timings,
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
       ground.setNight(night);
+      shops.setNight(night);
     },
     setLiveShadow(x, z, r) {
       ground.setLiveShadow(x, z, r);
     },
+    /** Texture look for the render style: 'detailed' or 'clean'. */
+    setLook(look) {
+      buildings.setLook(look);
+      treeLayer.setLook(look);
+      water.setLook(look);
+    },
     update(t) {
       treeLayer.update(t);
+      water.update(t);
     },
     dispose() {
       disposeObject(group);
       ground.dispose();
+      water.dispose();
+      shops.dispose();
       noise.dispose();
     },
   };

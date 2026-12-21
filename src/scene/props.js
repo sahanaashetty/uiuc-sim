@@ -34,10 +34,10 @@ function placer(x, z, yaw) {
   return (lx, lz) => [x + lx * c + lz * s, z - lx * s + lz * c];
 }
 
-/** The four wall segments of a w x d rectangle centred at local (0, 0). */
-function rectSegments(P, w, d) {
+/** The four wall segments of a w x d rectangle centred at local (0, 0), `top` m high (for jumping over). */
+function rectSegments(P, w, d, top = Infinity) {
   const q = [P(-w / 2, -d / 2), P(w / 2, -d / 2), P(w / 2, d / 2), P(-w / 2, d / 2)];
-  return q.map((a, i) => [...a, ...q[(i + 1) % 4]]);
+  return q.map((a, i) => [...a, ...q[(i + 1) % 4], top]);
 }
 
 export function buildProps(area, { quality = 'high' } = {}) {
@@ -129,7 +129,7 @@ const PROPS = {
       box(lx, 0.62, 0.0, 0.06, 0.04, 0.4, COL.iron);
       box(lx, 0.42, -0.27, 0.06, 0.42, 0.04, COL.iron);
     }
-    segments.push(...rectSegments(P, 1.85, 0.55));
+    segments.push(...rectSegments(P, 1.85, 0.55, 0.85));
   },
 
   table({ solid, segments }, x, z, yaw) {
@@ -147,13 +147,13 @@ const PROPS = {
         solid.beam([a[0], 0, a[1]], [b[0], 0.72, b[1]], 0.035, COL.wood);
       }
     }
-    segments.push(...rectSegments(P, 1.9, 1.6));
+    segments.push(...rectSegments(P, 1.9, 1.6, 0.8));
   },
 
   bin({ solid, circles }, x, z) {
     solid.cylinder(x, 0, z, 0.25, 0.27, 0.82, 10, COL.binGreen);
     solid.cylinder(x, 0.82, z, 0.29, 0.29, 0.06, 10, C('#3b4a40'));
-    circles.push([x, z, 0.3]);
+    circles.push([x, z, 0.3, 0.9]);
   },
 
   bike({ solid, segments }, x, z, yaw, capacity) {
@@ -165,7 +165,7 @@ const PROPS = {
       solid.beam([a[0], 0, a[1]], [a[0], 0.8, a[1]], 0.025, COL.steel);
       solid.beam([b[0], 0, b[1]], [b[0], 0.8, b[1]], 0.025, COL.steel);
       solid.beam([a[0], 0.8, a[1]], [b[0], 0.8, b[1]], 0.025, COL.steel);
-      segments.push([...a, ...b]);
+      segments.push([...a, ...b, 0.9]);
     }
   },
 
@@ -235,14 +235,14 @@ const PROPS = {
     }
     const [fx, fz] = P(0, 0.16);
     solid.box(fx, 0.33, fz, 0.13, 0.13, 0.1, yaw, COL.silver, true);
-    circles.push([x, z, 0.22]);
+    circles.push([x, z, 0.22, 0.85]);
   },
 
   bollard({ solid, circles }, x, z) {
     solid.cylinder(x, 0, z, 0.1, 0.1, 0.85, 8, C('#3d4245'));
     solid.cylinder(x, 0.68, z, 0.105, 0.105, 0.07, 8, C('#d9d6cf'));
     solid.cylinder(x, 0.85, z, 0.1, 0.03, 0.06, 8, C('#3d4245'));
-    circles.push([x, z, 0.13]);
+    circles.push([x, z, 0.13, 1.0]);
   },
 
   postbox({ solid, circles }, x, z, yaw) {
@@ -286,7 +286,7 @@ const PROPS = {
     solid.cylinder(x, 0, z, 0.2, 0.16, 0.82, 10, C('#6e7376'));
     const [fx, fz] = P(0, 0.08);
     solid.box(fx, 0.82, fz, 0.48, 0.12, 0.42, yaw, COL.silver, true);
-    circles.push([x, z, 0.3]);
+    circles.push([x, z, 0.3, 0.95]);
   },
 
   vending({ solid, segments }, x, z, yaw) {
@@ -331,7 +331,7 @@ function addBarrier(ctx, b, hedges, fences) {
     const [bx, bz] = pts[i + 1];
     const len = Math.hypot(bx - ax, bz - az);
     if (len < 0.05) continue;
-    segments.push([ax, az, bx, bz]);
+    segments.push([ax, az, bx, bz, h]);
     const ux = (bx - ax) / len, uz = (bz - az) / len;
     const yaw = Math.atan2(-uz, ux);
     const mx = (ax + bx) / 2, mz = (az + bz) / 2;

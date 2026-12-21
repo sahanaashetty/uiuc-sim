@@ -26,6 +26,14 @@ export const FACADES = {
   romanesque: { bay: 4.2, floor: 4.6 }, // rock-faced sandstone, paired round-arched windows
   victorian: { bay: 3.2, floor: 4.3 }, // bright red brick, arched windows with cream stone hoods
   rubble: { bay: 3.6, floor: 4.4 }, // rusticated grey limestone ground floor, arched windows
+  // One-off facades researched from photos of single landmarks. `fixed`: drawn at true scale and
+  // centred on each wall (so a composition stays symmetric); `continuous`: the pattern runs on
+  // around corners, for curved walls made of short segments.
+  diaper: { bay: 6.2, floor: 4.6, fixed: true }, // Grainger pavilions: salmon brick, dark diamond lattice, paired windows
+  graingerBase: { bay: 6.4, floor: 4.4, fixed: true, continuous: true }, // plain brick, pairs of teal windows
+  grainger: { bay: 6.4, floor: 4.6, fixed: true, continuous: true }, // tall paired windows alternating with small ones
+  brickPier: { bay: 5.0, floor: 5.5, fixed: true }, // CIF: salmon brick piers between full-height glass slots
+  curtain: { bay: 1.6, floor: 5.5, fixed: true }, // glass curtain wall, black mullions, some panes tinted blue
 };
 export const FACADE_BAYS_PER_TILE = BAYS;
 export const FACADE_FLOORS_PER_TILE = FLOORS;
@@ -46,8 +54,23 @@ function shade(hex, k) {
 }
 
 // Masonry styles also get a window-free map for towers, gables, chimneys and piers.
-const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble']);
+const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble', 'diaper', 'graingerBase', 'brickPier']);
 let noWindows = false;
+// The stylized looks (Anime, Toy) use "clean" painted textures: flat wall colour with a hint of
+// brick or stone, bright glass with a highlight streak, and no per-brick noise or blinds.
+let clean = false;
+
+/** A painted wall: flat colour with a few faint bricks, so it reads as brick up close without noise. */
+function paintedWall(g, base, r, course = 2.6, brick = 8.5) {
+  g.fillStyle = base;
+  g.fillRect(0, 0, TILE_W, TILE_H);
+  for (let i = 0; i < 90; i++) {
+    const row = Math.floor(r() * (TILE_H / course));
+    const x = Math.floor(r() * (TILE_W / brick)) * brick + (row % 2 ? brick / 2 : 0);
+    g.fillStyle = r() < 0.5 ? 'rgba(255,240,225,.10)' : 'rgba(60,20,10,.08)';
+    g.fillRect(x, row * course, brick * (1 + Math.floor(r() * 3)) - 0.8, course - 0.6);
+  }
+}
 
 /** Calls fn(x, yTop, cellW, cellH, floorIndex, bayIndex) for each window cell, floor 0 at the bottom. */
 function eachCell(fn) {
@@ -67,6 +90,29 @@ function windowRect(spec, x, y, cw, ch, w, h, sill) {
 }
 
 function glass(g, x, y, w, h, r) {
+  if (clean) {
+    // Bright sky-blue glass with a painted highlight streak.
+    const grad = g.createLinearGradient(x, y, x + w * 0.5, y + h);
+    grad.addColorStop(0, '#d4ecf7');
+    grad.addColorStop(0.5, '#86b9da');
+    grad.addColorStop(1, '#5084ad');
+    g.fillStyle = grad;
+    g.fillRect(x, y, w, h);
+    g.save();
+    g.beginPath();
+    g.rect(x, y, w, h);
+    g.clip();
+    g.fillStyle = 'rgba(255,255,255,.38)';
+    g.beginPath();
+    g.moveTo(x + w * 0.1, y + h);
+    g.lineTo(x + w * 0.38, y + h);
+    g.lineTo(x + w * 0.98, y + h * 0.1);
+    g.lineTo(x + w * 0.7, y + h * 0.1);
+    g.closePath();
+    g.fill();
+    g.restore();
+    return;
+  }
   const grad = g.createLinearGradient(0, y, 0, y + h);
   const sky = 0.85 + r() * 0.3;
   grad.addColorStop(0, shade('#7f95a3', sky));
@@ -82,6 +128,7 @@ function glass(g, x, y, w, h, r) {
 }
 
 function brickWall(g, base, r) {
+  if (clean) return paintedWall(g, base, r);
   g.fillStyle = base;
   g.fillRect(0, 0, TILE_W, TILE_H);
   const course = 2.6;
@@ -113,7 +160,7 @@ const DRAW = {
     const course = TILE_H / FLOORS / 6;
     for (let row = 0, y = 0; y < TILE_H; row++, y += course) {
       for (let x = row % 2 ? -22 : 0; x < TILE_W; x += 44) {
-        g.fillStyle = shade('#cbbd9f', 0.92 + r() * 0.14);
+        g.fillStyle = shade('#cbbd9f', clean ? 1 : 0.92 + r() * 0.14);
         g.fillRect(x + 0.8, y + 0.8, 42.4, course - 1.6);
       }
     }
@@ -154,7 +201,7 @@ const DRAW = {
       const wy = y, wh = ch - spandrel;
       if (!lit(x, wy, cw, wh)) {
         const grad = g.createLinearGradient(x, wy, x + cw * 0.6, wy + wh);
-        const k = 0.9 + r() * 0.25;
+        const k = clean ? 1.15 : 0.9 + r() * 0.25;
         grad.addColorStop(0, shade('#9fb9c6', k));
         grad.addColorStop(0.5, shade('#557587', k));
         grad.addColorStop(1, shade('#2e4352', k));
@@ -219,6 +266,7 @@ const DRAW = {
 
 /** Flemish bond: stretchers alternating with darker headers, as on Georgian Revival walls. */
 function flemishWall(g, base, r) {
+  if (clean) return paintedWall(g, base, r);
   g.fillStyle = shade(base, 0.8);
   g.fillRect(0, 0, TILE_W, TILE_H);
   const course = 2.6, S = 8.4, Hd = 4.2;
@@ -239,6 +287,26 @@ function flemishWall(g, base, r) {
 
 /** Rock-faced stone blocks: each with a lit top-left edge, a shadowed lower edge and a pitted face. */
 function roughStone(g, base, r, { course = 15, minLen = 24, maxLen = 52, regular = false } = {}) {
+  if (clean) {
+    // Flat stone with clean joint lines.
+    g.fillStyle = base;
+    g.fillRect(0, 0, TILE_W, TILE_H);
+    g.strokeStyle = shade(base, 0.74);
+    g.lineWidth = 1.4;
+    for (let y = 0; y < TILE_H; ) {
+      const h = regular ? course : course * (0.8 + r() * 0.4);
+      g.beginPath();
+      g.moveTo(0, y + h);
+      g.lineTo(TILE_W, y + h);
+      for (let x = -r() * maxLen; x < TILE_W; x += minLen + r() * (maxLen - minLen)) {
+        g.moveTo(x, y);
+        g.lineTo(x, y + h);
+      }
+      g.stroke();
+      y += h;
+    }
+    return;
+  }
   g.fillStyle = shade(base, 0.55);
   g.fillRect(0, 0, TILE_W, TILE_H);
   for (let y = 0, row = 0; y < TILE_H; row++) {
@@ -395,6 +463,163 @@ Object.assign(DRAW, {
   },
 });
 
+// ---------- landmark facades ----------
+
+const GRAINGER_BRICK = '#bd5f43';
+
+/** White-framed window with a grid of panes and a limestone sill. */
+function paned(g, x, y, w, h, cols, rows, r, lit, emissive, { frame = '#f3f1eb', sill = '#e4dccb', tint = null } = {}) {
+  g.fillStyle = sill;
+  g.fillRect(x - 3, y + h, w + 6, 4);
+  g.fillStyle = 'rgba(40,18,10,.5)';
+  g.fillRect(x - 1.5, y - 1.5, w + 3, h + 3);
+  if (!lit(x, y, w, h)) {
+    if (tint) {
+      const grad = g.createLinearGradient(0, y, 0, y + h);
+      grad.addColorStop(0, shade(tint, clean ? 1.25 : 1.05));
+      grad.addColorStop(1, shade(tint, clean ? 0.8 : 0.55));
+      g.fillStyle = grad;
+      g.fillRect(x, y, w, h);
+    } else glass(g, x, y, w, h, r);
+  }
+  g.strokeStyle = frame;
+  g.lineWidth = 2.4;
+  g.strokeRect(x + 1.2, y + 1.2, w - 2.4, h - 2.4);
+  g.fillStyle = frame;
+  for (let k = 1; k < cols; k++) g.fillRect(x + (k * w) / cols - 0.7, y, 1.4, h);
+  for (let k = 1; k < rows; k++) g.fillRect(x, y + (k * h) / rows - 0.7, w, 1.4);
+  emissive(x, y, w, h);
+}
+
+Object.assign(DRAW, {
+  /** Grainger's end pavilions: one 4-bay tile is one 25 m face, its windows paired at the centre. */
+  diaper(g, spec, r, lit, emissive) {
+    brickWall(g, GRAINGER_BRICK, r);
+    // Diamond lattice laid in darker brick: 3.1 m wide, 2.3 m tall diamonds.
+    const W = TILE_W / BAYS / 2, H = TILE_H / FLOORS / 2;
+    g.strokeStyle = clean ? 'rgba(120,44,30,.5)' : 'rgba(104,36,24,.62)';
+    g.lineWidth = 3;
+    g.beginPath();
+    const reach = (TILE_H / H) * W;
+    for (let x = -reach; x <= TILE_W + reach; x += W) {
+      g.moveTo(x, 0);
+      g.lineTo(x + reach, TILE_H);
+      g.moveTo(x, 0);
+      g.lineTo(x - reach, TILE_H);
+    }
+    g.stroke();
+    if (noWindows) return;
+    const px = TILE_W / BAYS / spec.bay; // pixels per metre across
+    const py = TILE_H / FLOORS / spec.floor; // pixels per metre up
+    const y = (m) => TILE_H - m * py; // metres above the bottom of the tile
+    const ww = 2.6 * px, gap = 0.6 * px, mid = TILE_W / 2;
+    for (const x of [mid - gap / 2 - ww, mid + gap / 2]) {
+      paned(g, x, y(2.8), ww, 1.9 * py, 3, 2, r, lit, emissive); // lower row
+      paned(g, x, y(7.9), ww, 3.6 * py, 3, 4, r, lit, emissive); // tall upper row
+    }
+    const sw = 1.2 * px;
+    for (const cx of [mid - gap / 2 - ww - 3 * px, mid + gap / 2 + ww + 3 * px]) paned(g, cx - sw / 2, y(2.8), sw, 1.9 * py, 2, 2, r, lit, emissive);
+  },
+  /** Grainger's ground floor: plain brick, a pair of teal-glazed windows in every other bay. */
+  graingerBase(g, spec, r, lit, emissive) {
+    brickWall(g, GRAINGER_BRICK, r);
+    const px = TILE_W / BAYS / spec.bay, py = TILE_H / FLOORS / spec.floor;
+    eachCell((x, y, cw, ch, f, b) => {
+      if (b % 2) return;
+      const ww = 2.0 * px, gap = 0.4 * px, h = 1.8 * py;
+      const top = y + ch - (0.9 + 1.8) * py;
+      for (const wx of [x + cw / 2 - gap / 2 - ww, x + cw / 2 + gap / 2]) paned(g, wx, top, ww, h, 3, 1, r, lit, emissive, { tint: '#4f9a93' });
+    });
+  },
+  /** Grainger's curved wing above the ground floor: tall paired windows through both floors, then a small window. */
+  grainger(g, spec, r, lit, emissive) {
+    brickWall(g, GRAINGER_BRICK, r);
+    if (noWindows) return;
+    const px = TILE_W / BAYS / spec.bay, py = TILE_H / FLOORS / spec.floor;
+    const cw = TILE_W / BAYS;
+    for (let b = 0; b < BAYS; b++) {
+      const x = b * cw;
+      if (b % 2 === 0) {
+        const ww = 1.6 * px, gap = 0.35 * px, h = 5.6 * py;
+        const top = TILE_H - (0.5 + 5.6) * py;
+        for (const wx of [x + cw / 2 - gap / 2 - ww, x + cw / 2 + gap / 2]) {
+          paned(g, wx, top, ww, h, 3, 6, r, lit, emissive);
+          g.fillStyle = '#f3f1eb';
+          g.fillRect(wx, TILE_H / 2 - 2, ww, 4); // heavier transom at the floor line
+        }
+      } else {
+        const ww = 0.95 * px;
+        paned(g, x + cw / 2 - ww / 2, TILE_H - (0.4 + 1.6) * py, ww, 1.6 * py, 2, 2, r, lit, emissive);
+      }
+    }
+  },
+  /** CIF: salmon brick piers either side of a full-height slot of dark blue glass, a pale spandrel at each floor. */
+  brickPier(g, spec, r, lit, emissive) {
+    const base = '#b86f52';
+    if (clean) paintedWall(g, base, r, 2.2, 12);
+    else {
+      // Long, thin bricks in running bond.
+      g.fillStyle = shade(base, 0.82);
+      g.fillRect(0, 0, TILE_W, TILE_H);
+      const course = 2.2;
+      for (let row = 0, y = 0; y < TILE_H; row++, y += course) {
+        for (let x = row % 2 ? -6 : 0; x < TILE_W; x += 12) {
+          g.fillStyle = shade(base, 0.9 + r() * 0.18);
+          g.fillRect(x, y, 11.2, course - 0.5);
+        }
+      }
+    }
+    if (noWindows) return;
+    const px = TILE_W / BAYS / spec.bay, py = TILE_H / FLOORS / spec.floor;
+    const cw = TILE_W / BAYS, sw = 1.8 * px;
+    for (let b = 0; b < BAYS; b++) {
+      const x = b * cw + cw / 2 - sw / 2;
+      g.fillStyle = 'rgba(30,20,15,.45)';
+      g.fillRect(x - 2, 0, sw + 4, TILE_H); // reveal shadow
+      for (let f = 0; f < FLOORS; f++) {
+        const top = f * (TILE_H / FLOORS), h = TILE_H / FLOORS;
+        if (!lit(x, top, sw, h)) {
+          const grad = g.createLinearGradient(x, top, x + sw, top + h);
+          const k = clean ? 1.3 : 0.9 + r() * 0.2;
+          grad.addColorStop(0, shade('#4a6c95', k));
+          grad.addColorStop(0.6, shade('#24406a', k));
+          grad.addColorStop(1, shade('#182b48', k));
+          g.fillStyle = grad;
+          g.fillRect(x, top, sw, h);
+        }
+        emissive(x, top + 0.8 * py, sw, h - 1.6 * py);
+      }
+      g.fillStyle = clean ? '#86aed6' : '#5d86ad'; // spandrel glass at the slab
+      g.fillRect(x, TILE_H / 2 - 0.35 * py, sw, 0.7 * py);
+      g.fillStyle = '#16191c';
+      g.fillRect(x, 0, sw, 0.9 * py); // shadowed head under the roof band
+      g.fillRect(x - 1, 0, 2, TILE_H); // mullions
+      g.fillRect(x + sw - 1, 0, 2, TILE_H);
+    }
+  },
+  /** Glass curtain wall: big panes, black mullions, a dark transom band at each floor, zones of blue tint. */
+  curtain(g, spec, r, lit, emissive) {
+    const py = TILE_H / FLOORS / spec.floor;
+    const tints = [['#a9c1cc', '#6b8c9e'], ['#6f93b0', '#34597a'], ['#4b6f9c', '#203a5e']];
+    eachCell((x, y, cw, ch, f, b) => {
+      const zone = tints[Math.floor(((f * 7 + Math.floor(b / 2) * 3) % 5) / 2) % 3];
+      if (!lit(x, y, cw, ch)) {
+        const grad = g.createLinearGradient(x, y, x + cw * 0.7, y + ch);
+        const k = clean ? 1.2 : 0.92 + r() * 0.14;
+        grad.addColorStop(0, shade(zone[0], k));
+        grad.addColorStop(1, shade(zone[1], k));
+        g.fillStyle = grad;
+        g.fillRect(x, y, cw, ch);
+      }
+      emissive(x + 3, y + 0.6 * py, cw - 6, ch - 0.6 * py);
+      g.fillStyle = '#1b1e21';
+      g.fillRect(x, y, 3, ch); // mullion
+      g.fillRect(x, y + ch - 0.55 * py, cw, 0.55 * py); // floor band
+      g.fillRect(x, y + ch * 0.36, cw, 2); // transom
+    });
+  },
+});
+
 function classicWindows(g, spec, r, lit, emissive, frame, stone) {
   eachCell((x, y, cw, ch) => {
     const [wx, wy, ww, wh] = windowRect(spec, x, y, cw, ch, 1.25, 2.15, 0.9);
@@ -420,11 +645,13 @@ function classicWindows(g, spec, r, lit, emissive, frame, stone) {
  * Builds { map, emissiveMap } canvas textures for every facade style. The emissive
  * map lights a random share of windows for night mode.
  */
-export function makeFacadeTextures(anisotropy = 4, scale = 1) {
+export function makeFacadeTextures(anisotropy = 4, scale = 1, { look = 'detailed', only = null } = {}) {
   const out = {};
   let seed = 11;
+  clean = look === 'clean';
   for (const [style, spec] of Object.entries(FACADES)) {
     const r = rng(seed++ * 7919);
+    if (only && !only.has(style)) continue;
     const [c, g] = canvas(TILE_W * scale, TILE_H * scale);
     g.scale(scale, scale); // all drawing stays in 512 x 256 tile units
     const [ec, eg] = canvas(TILE_W, TILE_H);
@@ -474,16 +701,32 @@ export function makeFacadeTextures(anisotropy = 4, scale = 1) {
     }
     out[style] = { map, emissiveMap, plainMap, spec };
   }
+  clean = false;
   return out;
 }
 
 /** Leaf-cluster sprite (light, slightly green; trees tint it per instance). */
-export function makeLeafTexture(kind = 'broad') {
+export function makeLeafTexture(kind = 'broad', { look = 'detailed' } = {}) {
   const S = 256;
   const [c, g] = canvas(S, S);
   const r = rng(kind === 'broad' ? 99 : 1234);
   const cx = S / 2, cy = S / 2;
-  if (kind === 'broad') {
+  if (kind === 'broad' && look === 'clean') {
+    // A cluster of round puffs: a darker underlayer, then lighter puffs up and to the left.
+    for (let layer = 0; layer < 2; layer++) {
+      const n = layer ? 13 : 10;
+      for (let i = 0; i < n; i++) {
+        const a = r() * Math.PI * 2;
+        const d = Math.sqrt(r()) * S * (layer ? 0.27 : 0.3);
+        const rad = S * (layer ? 0.1 + r() * 0.05 : 0.13 + r() * 0.05);
+        const l = layer ? 0.9 + r() * 0.1 : 0.66 + r() * 0.08;
+        g.fillStyle = `rgb(${Math.round(225 * l)},${Math.round(245 * l)},${Math.round(200 * l)})`;
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * d - layer * 6, cy + Math.sin(a) * d * 0.9 - layer * 8, rad, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  } else if (kind === 'broad') {
     for (let layer = 0; layer < 2; layer++) {
       const n = layer ? 150 : 110;
       for (let i = 0; i < n; i++) {
@@ -664,10 +907,24 @@ export function makeFenceTexture() {
  * membrane with seams and grit, 1 tile = 8 m; 'shingle' is staggered slate rows
  * running along the eave, 1 tile = 4 m.
  */
-export function makeRoofTextures(anisotropy = 4) {
+export function makeRoofTextures(anisotropy = 4, { look = 'detailed' } = {}) {
   const S = 256;
   const out = {};
-  {
+  if (look === 'clean') {
+    const [c, g] = canvas(S, S);
+    g.fillStyle = '#d9d8d3';
+    g.fillRect(0, 0, S, S);
+    g.fillStyle = 'rgba(80,78,72,.14)';
+    for (let y = 0; y < S; y += S / 4) g.fillRect(0, y, S, 1.5);
+    out.flat = c;
+    const [c2, g2] = canvas(S, S);
+    const rowH = S / 16;
+    g2.fillStyle = '#dcdcd8';
+    g2.fillRect(0, 0, S, S);
+    g2.fillStyle = 'rgba(30,30,30,.22)';
+    for (let row = 0; row < 16; row++) g2.fillRect(0, row * rowH + rowH - 2, S, 2);
+    out.shingle = c2;
+  } else {
     const [c, g] = canvas(S, S);
     const r = rng(5150);
     g.fillStyle = '#d6d5d0';
@@ -690,7 +947,7 @@ export function makeRoofTextures(anisotropy = 4) {
     for (let y = 0; y < S; y += S / 4) g.fillRect(0, y, S, 1.5); // membrane seams every 2 m
     out.flat = c;
   }
-  {
+  if (look !== 'clean') {
     const [c, g] = canvas(S, S);
     const r = rng(6160);
     const rowH = S / 16; // 25 cm rows
@@ -708,6 +965,25 @@ export function makeRoofTextures(anisotropy = 4) {
       g.fillRect(0, y + rowH - 2, S, 2);
     }
     out.shingle = c;
+  }
+  {
+    // Standing-seam metal: pans 0.5 m wide running up the slope, a lit and a shadowed edge per seam.
+    const [c, g] = canvas(S, S);
+    const r = rng(7171);
+    const pan = S / 8;
+    for (let x = 0; x < S; x += pan) {
+      const l = look === 'clean' ? 0.9 : 0.8 + r() * 0.1;
+      const grad = g.createLinearGradient(0, 0, 0, S);
+      grad.addColorStop(0, `rgb(${Math.round(232 * l)},${Math.round(234 * l)},${Math.round(235 * l)})`);
+      grad.addColorStop(1, `rgb(${Math.round(214 * l)},${Math.round(217 * l)},${Math.round(219 * l)})`);
+      g.fillStyle = grad;
+      g.fillRect(x, 0, pan, S);
+      g.fillStyle = look === 'clean' ? 'rgba(255,255,255,.35)' : 'rgba(255,255,255,.55)';
+      g.fillRect(x, 0, 1.5, S);
+      g.fillStyle = look === 'clean' ? 'rgba(0,0,0,.12)' : 'rgba(0,0,0,.28)';
+      g.fillRect(x + 1.5, 0, 1.5, S);
+    }
+    out.metal = c;
   }
   for (const k of Object.keys(out)) {
     const t = new THREE.CanvasTexture(out[k]);

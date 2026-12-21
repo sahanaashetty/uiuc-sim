@@ -32,7 +32,11 @@ export function overpassQuery([s, w, n, e]) {
   relation["natural"]["type"="multipolygon"](${b});
   way["amenity"="parking"](${b});
   way["barrier"~"^(hedge|wall|fence|retaining_wall)$"](${b});
+  way["waterway"~"^(stream|river|canal|ditch|drain)$"](${b});
+  way["man_made"="bridge"](${b});
   node["natural"="tree"](${b});
+  node["shop"]["name"](${b});
+  node["amenity"~"^(restaurant|cafe|fast_food|bar|pub|bank|pharmacy|ice_cream|cinema|theatre|nightclub)$"]["name"](${b});
   node["entrance"](${b});
   node["amenity"~"^(bench|waste_basket|bicycle_parking|drinking_water|post_box|vending_machine)$"](${b});
   node["highway"~"^(street_lamp|bus_stop|traffic_signals|crossing)$"](${b});
@@ -114,8 +118,10 @@ export function buildingHeights(tags, override) {
 // wall (facade style), tint, trim, plinth, plinthColor, base {h, wall, tint},
 // belts [heights], quoins, eave {overhang, h, color}, cornice, floors, wallTop,
 // roof (shape), roofH, run, roofColor, dormers {spacing, w, h, color, style},
-// chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...].
-const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features'];
+// chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...],
+// sides {N|E|S|W: wall style for walls facing that way}, roofMaterial ('metal' for standing seam),
+// parapet (false: flat roof flush with the wall top, for stacked parts).
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features', 'sides', 'roofMaterial', 'parapet'];
 
 /** The look for one building: place-wide defaults for its type, then its own override. */
 function lookFor(override, typeDefault, tags) {
@@ -392,6 +398,24 @@ const flat = (ring) => {
   return out;
 };
 
+// ---------- shops ----------
+
+const FOOD = new Set(['restaurant', 'fast_food', 'cafe', 'ice_cream']);
+const NIGHT = new Set(['bar', 'pub', 'nightclub']);
+
+/** Storefront kind for a named shop or amenity node: food, bar, bank, shop, or null. */
+export function shopKind(tags) {
+  const a = tags.amenity;
+  if (FOOD.has(a)) return 'food';
+  if (NIGHT.has(a)) return 'bar';
+  if (a === 'bank') return 'bank';
+  if (a === 'pharmacy' || a === 'cinema' || a === 'theatre') return 'shop';
+  if (tags.shop && tags.shop !== 'no' && tags.shop !== 'vacant') return 'shop';
+  return null;
+}
+
+const WATERWAYS = new Set(['stream', 'river', 'canal', 'ditch', 'drain']);
+
 // ---------- main pipeline ----------
 
 export const PROP_KINDS = ['bench', 'table', 'bin', 'bike', 'lamp', 'bus', 'signal', 'hydrant', 'bollard', 'postbox', 'flag', 'fountain', 'vending'];
@@ -424,6 +448,9 @@ export function processOverpass(raw, opts) {
   const rawProps = [];
   const entrances = [];
   const crossingNodes = [];
+  const waterways = [];
+  const bridges = [];
+  const rawShops = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
   /** Yields {outer, holes} polygons for a closed way or a multipolygon relation. */
@@ -459,7 +486,11 @@ export function processOverpass(raw, opts) {
     if (tags.location === 'underground' || parseInt(tags.layer, 10) < 0) return;
     const override = overrides[`${el.type}/${el.id}`] || (tags.name && overrides[tags.name]);
     if (override && override.skip) return;
+    // "building:levels=0" plus underground levels and no height: the part is entirely below ground.
+    const below = parseFloat(tags['building:levels']) === 0 && parseFloat(tags['building:levels:underground']) > 0;
+    if (below && !tags.height && !tags.min_height && !(override && (override.height || override.levels))) return;
     const { h, min, canopy, source, floors } = buildingHeights(tags, override);
+    let added = null;
     for (const poly of polygonsOf(el)) {
       if (!near(poly.outer)) continue;
       const s = simplifyPoly(poly, 0.25, isPart ? 1 : 4); // drop slivers under 4 m²
@@ -491,10 +522,30 @@ export function processOverpass(raw, opts) {
         continue;
       }
       buildings.push(b);
+      added ||= b;
       stats.buildings++;
       if (tags.name) stats.named++;
       stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
     }
+    if (added && override && override.parts) addOverrideParts(override.parts, added);
+  }
+
+  /**
+   * Parts a place file draws for a landmark (outlines in local metres), e.g. a
+   * library's two pavilions and the curved wing between them. They link to the
+   * outline like OSM building:parts, so the outline is hidden but still named.
+   */
+  function addOverrideParts(specs, parent) {
+    specs.forEach((sp, i) => {
+      const ring = cleanRing((sp.outer || []).map(([x, z]) => [x, z]));
+      if (ring.length < 3 || Math.abs(ringArea(ring)) < 1) return;
+      const p = { id: `${parent.id}#${i + 1}`, h: r1(sp.height ?? parent.h), outer: flat(ring) };
+      if (sp.min > 0) p.min = r1(sp.min);
+      for (const k of ['use', 'mat', 'col']) if (parent[k] != null) p[k] = parent[k];
+      const look = lookFor(sp, null, {});
+      if (look) p.look = look;
+      parts.push(p);
+    });
   }
 
   for (const el of raw.elements || []) {
@@ -509,6 +560,8 @@ export function processOverpass(raw, opts) {
         if (t) trees.push([r1(p[0]), r1(p[1]), t.form, t.h, t.r, t.tint]);
         continue;
       }
+      const sk = tags.name && shopKind(tags);
+      if (sk) rawShops.push({ x: p[0], z: p[1], name: String(tags.name).slice(0, 40), kind: sk });
       if (tags.entrance && tags.entrance !== 'no') entrances.push({ x: p[0], z: p[1], main: tags.entrance === 'main' });
       if (tags.highway === 'crossing') crossingNodes.push({ x: p[0], z: p[1], style: crossingStyle(tags) });
       const kind = propKind(tags);
@@ -522,6 +575,31 @@ export function processOverpass(raw, opts) {
     }
     if (tags['building:part'] && tags['building:part'] !== 'no') {
       addBuilding(el, tags, true);
+      continue;
+    }
+
+    if (el.type === 'way' && WATERWAYS.has(tags.waterway)) {
+      const pts = toPts(el.geometry);
+      if (pts.length >= 2 && near(pts)) {
+        const w = { kind: tags.waterway, pts: flat(simplifyLine(pts, 0.3)) };
+        if ((tags.tunnel && tags.tunnel !== 'no') || parseInt(tags.layer, 10) < 0) w.tunnel = 1;
+        if (tags.name) w.name = tags.name;
+        const width = parseLength(tags.width);
+        if (width > 0 && width < 60) w.width = r1(width);
+        // Bank style for open channels (src/scene/water.js): terraced, concrete or natural.
+        const ov = overrides[`way/${el.id}`] || (tags.name && overrides[tags.name]);
+        if (ov && /^(terraced|concrete|natural)$/.test(ov.channel || '')) w.channel = ov.channel;
+        waterways.push(w);
+      }
+      continue;
+    }
+
+    if (tags.man_made === 'bridge') {
+      for (const poly of polygonsOf(el)) {
+        if (!near(poly.outer)) continue;
+        const s = simplifyPoly(poly, 0.3, 4);
+        if (s) bridges.push({ outer: flat(s.outer) });
+      }
       continue;
     }
 
@@ -553,6 +631,7 @@ export function processOverpass(raw, opts) {
         const a = { kind: ak, outer: flat(s.outer) };
         if (s.holes.length) a.holes = s.holes.map(flat);
         if (tags.surface) a.surface = tags.surface;
+        if (ak === 'water' && tags.water) a.water = tags.water;
         areas.push(a);
         if (ak === 'wood') scatterTrees(s, trees, nearPt, r1);
       }
@@ -585,10 +664,14 @@ export function processOverpass(raw, opts) {
   const props = orientProps(rawProps, lines, r1);
   dropTreesInBuildings(trees, buildings);
   const openBarriers = cutBarrierGaps(barriers, lines, r1);
+  const shops = placeShops(rawShops, buildings, lines, r1);
 
   // Draw big areas first so small ones (flowerbeds inside a park) sit on top.
   areas.sort((a, b) => Math.abs(polyAreaFlat(b.outer)) - Math.abs(polyAreaFlat(a.outer)));
-  Object.assign(stats, { parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length });
+  Object.assign(stats, {
+    parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length,
+    waterways: waterways.length, bridges: bridges.length, shops: shops.length,
+  });
 
   return {
     version: 2,
@@ -605,6 +688,9 @@ export function processOverpass(raw, opts) {
     props,
     doors,
     barriers: openBarriers,
+    waterways,
+    bridges,
+    shops,
     stats,
   };
 }
@@ -732,6 +818,63 @@ function placeDoors(entrances, buildings, r1) {
     if (best) doors.push([r1(best.x), r1(best.z), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, e.main ? 1 : 0]);
   }
   return doors;
+}
+
+/**
+ * Puts each named shop, café or bar on the street-facing wall of the building it is
+ * in (or next to): the wall nearest the node whose outside faces the nearest road.
+ * Storefronts on the same wall are spread out so they don't overlap.
+ * Returns [x, z, nx, nz, width, name, kind] with (x, z) on the wall line.
+ */
+function placeShops(shops, buildings, lines, r1) {
+  const isStreet = (l) => l.kind === 'road' || l.kind === 'service' || (l.kind === 'path' && l.w >= 3.5);
+  const solid = buildings.filter((b) => !b.canopy && (b.min || 0) < 0.5);
+  const placed = new Map(); // wall key -> [[u0, u1]]
+  const out = [];
+  for (const s of shops) {
+    const road = nearestLine(s.x, s.z, lines, isStreet, 80);
+    const dx = road ? road.x - s.x : 0, dz = road ? road.z - s.z : 0;
+    const dl = Math.hypot(dx, dz) || 1;
+    let best = null;
+    for (const b of solid) {
+      const f = b.outer;
+      const n = f.length / 2;
+      const sign = Math.sign(polyAreaFlat(f));
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const ax = f[i * 2], az = f[i * 2 + 1], bx = f[j * 2], bz = f[j * 2 + 1];
+        const ex = bx - ax, ez = bz - az;
+        const len = Math.hypot(ex, ez);
+        if (len < 4) continue;
+        const nx = (sign * ez) / len, nz = (sign * -ex) / len;
+        const facing = road ? (nx * dx + nz * dz) / dl : 1;
+        if (facing < 0.55) continue;
+        const t = Math.max(0, Math.min(1, ((s.x - ax) * ex + (s.z - az) * ez) / (len * len)));
+        const d = Math.hypot(s.x - (ax + t * ex), s.z - (az + t * ez));
+        if (d > 25) continue;
+        const score = d - facing * 4;
+        if (!best || score < best.score) best = { score, key: `${b.id}:${i}`, ax, az, ex, ez, len, nx, nz, u: t * len };
+      }
+    }
+    if (!best) continue;
+    const w = Math.min(6, best.len - 1);
+    if (w < 2.5) continue;
+    const taken = placed.get(best.key) || [];
+    let u = Math.max(w / 2 + 0.4, Math.min(best.len - w / 2 - 0.4, best.u));
+    const free = (c) => c - w / 2 >= 0.3 && c + w / 2 <= best.len - 0.3 && taken.every(([a, b]) => c + w / 2 <= a - 0.3 || c - w / 2 >= b + 0.3);
+    if (!free(u)) {
+      const tries = [];
+      for (const [a, b] of taken) tries.push(b + 0.3 + w / 2, a - 0.3 - w / 2);
+      tries.sort((p, q) => Math.abs(p - u) - Math.abs(q - u));
+      u = tries.find(free);
+      if (u == null) continue;
+    }
+    taken.push([u - w / 2, u + w / 2]);
+    placed.set(best.key, taken);
+    const k = u / best.len;
+    out.push([r1(best.ax + best.ex * k), r1(best.az + best.ez * k), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, r1(w), s.name, s.kind]);
+  }
+  return out;
 }
 
 /** Nearest point on any matching line within maxD: { x, z, dx, dz, line, d } or null. */

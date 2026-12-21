@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { GeoBuilder, rng } from './geo.js';
 import { makeLeafTexture, makeBarkTexture } from './textures.js';
+import { styleUniforms } from './styles.js';
 
 // Leaf colour multipliers per tint group (see TREE_FORMS / GENUS in process.js):
 // 0 maple, 1 oak (deep), 2 bright, 3 elm, 4 conifer, 5 ornamental.
@@ -45,12 +46,29 @@ function patchLeafShader(shader, uniforms, withNormal) {
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', `#include <common>\n${LEAF_VERTEX_HEAD}`)
     .replace('#include <begin_vertex>', 'vec3 transformed = vec3( position ) + leafOffset();');
+  if (!withNormal) {
+    // Shadow pass: the card faces the sun, so it cuts through its own camera-facing copy and
+    // shades half of it along a straight line. Cel shading makes that line hard, so the painted
+    // styles push each caster back along the light ray by the card's size (its shadow on the
+    // ground doesn't move, since it slides along the same ray).
+    shader.uniforms.uLeafPush = styleUniforms.uLeafPush;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uLeafPush;')
+      .replace(
+        'vec3 transformed = vec3( position ) + leafOffset();',
+        'vec3 transformed = vec3( position ) + leafOffset() - vec3( viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2] ) * length( aCorner ) * uLeafPush;',
+      );
+  }
   if (withNormal) {
-    // Round the crown: tilt each card's normal toward its corners.
-    shader.vertexShader = shader.vertexShader.replace(
-      '#include <beginnormal_vertex>',
-      'vec3 objectNormal = normalize( normal + 0.55 * normalize( leafSpread() + vec3( 0.0, 1e-4, 0.0 ) ) );',
-    );
+    // Round the crown: tilt each card's normal toward its corners. Cel shading turns that
+    // gradient into a hard line across each card, so the Anime style tilts less (styles.js).
+    shader.uniforms.uLeafTilt = styleUniforms.uLeafTilt;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform float uLeafTilt;')
+      .replace(
+        '#include <beginnormal_vertex>',
+        'vec3 objectNormal = normalize( normal + 0.55 * uLeafTilt * normalize( leafSpread() + vec3( 0.0, 1e-4, 0.0 ) ) );',
+      );
   }
 }
 
@@ -58,7 +76,7 @@ function patchLeafShader(shader, uniforms, withNormal) {
  * @param {Array} trees  area.trees: [x, z, form, height, crownRadius, tint]
  * @returns {{ group, update(t), circles, triangles }}
  */
-export function buildTrees(trees, { quality = 'high', antialias = true } = {}) {
+export function buildTrees(trees, { quality = 'high', antialias = true, look = 'detailed' } = {}) {
   const group = new THREE.Group();
   group.name = 'trees';
   const circles = [];
@@ -90,9 +108,10 @@ export function buildTrees(trees, { quality = 'high', antialias = true } = {}) {
     group.add(woodMesh);
   }
   let triangles = wood.triangles;
+  const leafMats = {};
   for (const [kind, cb] of Object.entries(leaves)) {
     if (!cb.count) continue;
-    const map = makeLeafTexture(kind);
+    const map = makeLeafTexture(kind, { look });
     const mat = new THREE.MeshLambertMaterial({ map, vertexColors: true, alphaTest: 0.5, alphaToCoverage: antialias });
     mat.shadowSide = THREE.DoubleSide; // cards face the sun in the shadow pass
     mat.onBeforeCompile = (shader) => patchLeafShader(shader, uniforms, true);
@@ -100,6 +119,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true } = {}) {
     const depth = new THREE.MeshDepthMaterial({ map, alphaTest: 0.5 });
     depth.onBeforeCompile = (shader) => patchLeafShader(shader, uniforms, false);
     depth.customProgramCacheKey = () => 'leaf-cards-depth';
+    leafMats[kind] = [mat, depth];
     const mesh = new THREE.Mesh(cb.geometry(), mat);
     mesh.customDepthMaterial = depth;
     mesh.castShadow = true;
@@ -116,6 +136,16 @@ export function buildTrees(trees, { quality = 'high', antialias = true } = {}) {
     triangles,
     update(t) {
       uniforms.uTime.value = t;
+    },
+    /** Switches leaf clusters between 'detailed' leaves and 'clean' round puffs. */
+    setLook(next) {
+      if (next === look) return;
+      look = next;
+      for (const [kind, [mat, depth]] of Object.entries(leafMats)) {
+        const map = makeLeafTexture(kind, { look });
+        mat.map.dispose();
+        mat.map = depth.map = map;
+      }
     },
   };
 }

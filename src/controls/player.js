@@ -1,16 +1,20 @@
 // First-person player: WASD/arrows + mouse look (pointer lock, or drag when lock
-// is unavailable), a virtual joystick on touch screens, sprint, and fly mode.
+// is unavailable), a virtual joystick on touch screens, sprint, jumping, and fly mode.
 // Yaw 0 looks north (-z); forward = (-sin yaw, 0, -cos yaw).
 
 import * as THREE from 'three';
 
 export const EYE_HEIGHT = 1.7;
 export const RADIUS = 0.35;
-const WALK = 2.6; // m/s, a brisk walk (real walking is ~1.4 but feels slow on screen)
+const WALK = 3.5; // m/s, a quick walk (real walking is ~1.4 but feels slow on screen)
 const SPRINT = 15; // a fast run, so crossing the Quad takes seconds rather than a minute
 const FLY = 35;
 const FLY_SPRINT = 150;
 const OVERVIEW_HEIGHT = 90;
+// A jump peaks at JUMP_V² / 2g ≈ 1.1 m after a third of a second: enough to hop
+// benches, bins and low walls (the collider ignores obstacles below your feet).
+const JUMP_V = 6.6;
+const GRAVITY = 19.6;
 const TURN_RATE = 1.9; // rad/s for arrow-key turning
 const MAX_PITCH = Math.PI / 2 - 0.05;
 
@@ -31,6 +35,8 @@ export class Player {
     this.keys = new Set();
     this.joy = { x: 0, y: 0 }; // touch joystick, -1..1
     this.flyAxis = 0; // touch up/down buttons
+    this.vy = 0; // vertical speed while jumping
+    this.jumpQueued = false; // touch jump button
     this.tween = null;
     this.collider = null;
     this.baseFov = camera.fov;
@@ -51,7 +57,11 @@ export class Player {
       if (ignore(e) || !this.enabled) return;
       const k = e.code;
       if (k === 'KeyF') this.toggleFly();
-      else this.keys.add(k);
+      else {
+        // Queue jumps on the key press itself, so a quick tap between two slow frames still counts.
+        if (k === 'Space' && !e.repeat) this.jumpQueued = true;
+        this.keys.add(k);
+      }
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(k)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -160,11 +170,23 @@ export class Player {
     base.addEventListener('touchcancel', end);
   }
 
+  /** Height of the feet above the ground (above 0 while jumping). */
+  get feet() {
+    return this.mode === 'walk' ? Math.max(0, this.pos.y - EYE_HEIGHT) : Infinity;
+  }
+
+  jump() {
+    if (this.mode !== 'walk' || this.tween || this.pos.y > EYE_HEIGHT + 1e-3) return false;
+    this.vy = JUMP_V;
+    return true;
+  }
+
   placeAt(x, z, yaw = this.yaw) {
     this.mode = 'walk';
     this.tween = null;
     this.pos.set(x, EYE_HEIGHT, z);
     this.vel.set(0, 0, 0);
+    this.vy = 0;
     this.yaw = yaw;
     this.pitch = 0;
     this.onModeChange(this.mode);
@@ -172,8 +194,10 @@ export class Player {
 
   toggleFly() {
     if (this.tween) return;
+    this.jumpQueued = false;
     if (this.mode === 'walk') {
       this.mode = 'fly';
+      this.vy = 0;
       this.animateTo(Math.max(this.pos.y, OVERVIEW_HEIGHT), -0.6);
     } else {
       // Land on the nearest open ground, never inside a building.
@@ -241,11 +265,24 @@ export class Player {
     if (fly && !this.tween) {
       const up = (k.has('Space') || k.has('KeyE') ? 1 : 0) - (k.has('KeyC') || k.has('KeyQ') ? 1 : 0) + this.flyAxis;
       this.pos.y = THREE.MathUtils.clamp(this.pos.y + up * speed * 0.6 * dt, 4, 600);
+      this.jumpQueued = false;
+    } else if (!fly && !this.tween) {
+      // Space (held: hop again on landing) or the touch button jumps; gravity brings you down.
+      if (k.has('Space') || this.jumpQueued) this.jump();
+      this.jumpQueued = false;
+      if (this.vy !== 0 || this.pos.y > EYE_HEIGHT) {
+        this.vy -= GRAVITY * dt;
+        this.pos.y += this.vy * dt;
+        if (this.pos.y <= EYE_HEIGHT) {
+          this.pos.y = EYE_HEIGHT;
+          this.vy = 0;
+        }
+      }
     }
 
     const dx = this.vel.x * dt;
     const dz = this.vel.z * dt;
-    if (!fly && this.collider) [this.pos.x, this.pos.z] = this.collider.move(this.pos.x, this.pos.z, dx, dz, RADIUS);
+    if (!fly && this.collider) [this.pos.x, this.pos.z] = this.collider.move(this.pos.x, this.pos.z, dx, dz, RADIUS, this.feet);
     else {
       this.pos.x += dx;
       this.pos.z += dz;

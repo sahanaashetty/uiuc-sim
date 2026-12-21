@@ -6,18 +6,51 @@
 
 import * as THREE from 'three';
 import { makeNoiseTexture } from './textures.js';
+import { styleUniforms } from './styles.js';
 
 /** Direction toward the sun: afternoon light from the southwest, 45 degrees up. */
 export const SUN_DIR = new THREE.Vector3(-0.6, 0.78, 0.5).normalize();
 
-const LOOK = {
-  day: {
-    zenith: '#4f86cc', horizon: '#c4d8ea', density: 0.0011, hemiSky: '#dce8f8', hemiGround: '#8b8068', hemi: 1.25,
-    sun: '#fff0d8', sunI: 2.6, shadow: 1, stars: 0, clouds: 1, night: 0,
+// Sky and light for each render style (styles.js), by day and by night.
+// cloud: scale of the cloud layer, the noise range that becomes cloud (narrow = crisp edges),
+// and whether clouds are painted in two tones with a shaded side away from the sun.
+const SOFT_CLOUDS = { scale: 0.22, edge: [0.5, 0.74], painted: 0, shade: '#ffffff' };
+const LOOKS = {
+  realistic: {
+    day: {
+      zenith: '#4f86cc', horizon: '#c4d8ea', density: 0.0011, hemiSky: '#dce8f8', hemiGround: '#8b8068', hemi: 1.25,
+      sun: '#fff0d8', sunI: 2.6, shadow: 1, stars: 0, clouds: 1, night: 0, cloud: SOFT_CLOUDS,
+    },
+    night: {
+      zenith: '#03081a', horizon: '#141f38', density: 0.0015, hemiSky: '#5a6fa0', hemiGround: '#24221c', hemi: 1.35,
+      sun: '#a9bcff', sunI: 0.6, shadow: 0.55, stars: 1, clouds: 0.3, night: 1, cloud: SOFT_CLOUDS,
+    },
   },
-  night: {
-    zenith: '#03081a', horizon: '#141f38', density: 0.0015, hemiSky: '#5a6fa0', hemiGround: '#24221c', hemi: 1.35,
-    sun: '#a9bcff', sunI: 0.6, shadow: 0.55, stars: 1, clouds: 0.3, night: 1,
+  // Deep blue sky, big crisp clouds, cool lavender shade and warm sun.
+  anime: {
+    day: {
+      zenith: '#2a78dc', horizon: '#bfe4ff', density: 0.0008, hemiSky: '#c3cdfa', hemiGround: '#9a90a8', hemi: 1.9,
+      sun: '#fff3e0', sunI: 2.6, shadow: 1, stars: 0, clouds: 1.1, night: 0,
+      cloud: { scale: 0.12, edge: [0.55, 0.6], painted: 1, shade: '#b0c0e8' },
+    },
+    night: {
+      zenith: '#0a1340', horizon: '#2c4180', density: 0.0011, hemiSky: '#7c90d8', hemiGround: '#2a2540', hemi: 1.55,
+      sun: '#b8c8ff', sunI: 0.8, shadow: 0.7, stars: 1.5, clouds: 0.5, night: 1,
+      cloud: { scale: 0.12, edge: [0.55, 0.6], painted: 1, shade: '#53609a' },
+    },
+  },
+  // Bright, soft and cheerful: pale sky, puffy clouds, strong fill light and light shadows.
+  toy: {
+    day: {
+      zenith: '#4fa3f0', horizon: '#cfe9ff', density: 0.00045, hemiSky: '#f6f2ff', hemiGround: '#b8a682', hemi: 1.75,
+      sun: '#fff0d4', sunI: 2.2, shadow: 0.6, stars: 0, clouds: 1, night: 0,
+      cloud: { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#d4def2' },
+    },
+    night: {
+      zenith: '#141f4c', horizon: '#3d4c80', density: 0.001, hemiSky: '#8e9fd8', hemiGround: '#3a3440', hemi: 1.8,
+      sun: '#c4d0ff', sunI: 0.7, shadow: 0.45, stars: 1, clouds: 0.45, night: 1,
+      cloud: { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#6b78a8' },
+    },
   },
 };
 
@@ -38,7 +71,15 @@ uniform float uStars;
 uniform float uClouds;
 uniform float uNight;
 uniform sampler2D uNoise;
+uniform float uCloudScale;
+uniform vec2 uCloudEdge;
+uniform float uCloudPainted;
+uniform vec3 uCloudShade;
 varying vec3 vDir;
+
+float cloudNoise(vec2 uv) {
+  return texture2D(uNoise, uv).r * 0.62 + texture2D(uNoise, uv * 2.9 + 0.37).r * 0.38;
+}
 
 float hash(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
@@ -59,13 +100,23 @@ void main() {
 
   if (d.y > 0.0) {
     // Clouds on a flat layer overhead, drifting slowly.
-    vec2 uv = d.xz / (d.y + 0.1) * 0.22 + vec2(uTime * 0.0035, uTime * 0.0012);
-    float n = texture2D(uNoise, uv).r * 0.62 + texture2D(uNoise, uv * 2.9 + 0.37).r * 0.38;
-    float c = smoothstep(0.5, 0.74, n) * uClouds * smoothstep(0.0, 0.22, d.y);
-    vec3 cloud = mix(uHorizon, vec3(1.0), 0.7) * (1.0 - 0.82 * uNight);
-    cloud *= 0.82 + 0.18 * smoothstep(0.45, 0.8, n);
-    cloud += uSunColor * pow(sd, 5.0) * 0.3 * day;
-    col = mix(col, cloud, c * 0.9);
+    vec2 uv = d.xz / (d.y + 0.1) * uCloudScale + vec2(uTime * 0.0035, uTime * 0.0012);
+    float n = cloudNoise(uv);
+    float c = smoothstep(uCloudEdge.x, uCloudEdge.y, n) * uClouds * smoothstep(0.0, 0.22, d.y);
+    vec3 cloud;
+    if (uCloudPainted > 0.5) {
+      // Painted clouds: flat white where the cloud thins toward the sun, a shade tone where it thickens.
+      float toward = cloudNoise(uv + normalize(uSunDir.xz + 1e-4) * 0.03);
+      float lit = smoothstep(-0.015, 0.015, n - toward + 0.01);
+      cloud = mix(uCloudShade, vec3(1.0) * (1.0 - 0.75 * uNight), lit);
+      cloud += uSunColor * pow(sd, 5.0) * 0.2 * day;
+      col = mix(col, cloud, c);
+    } else {
+      cloud = mix(uHorizon, vec3(1.0), 0.7) * (1.0 - 0.82 * uNight);
+      cloud *= 0.82 + 0.18 * smoothstep(0.45, 0.8, n);
+      cloud += uSunColor * pow(sd, 5.0) * 0.3 * day;
+      col = mix(col, cloud, c * 0.9);
+    }
 
     if (uStars > 0.0) {
       vec3 cell = floor(d * 240.0);
@@ -91,6 +142,7 @@ export class Environment {
     this.focus = new THREE.Vector3(Infinity, 0, 0);
     this.range = 0;
     this.night = false;
+    this.style = 'realistic';
 
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -119,6 +171,10 @@ export class Environment {
       uClouds: { value: 1 },
       uNight: { value: 0 },
       uNoise: { value: makeNoiseTexture(512, 4711) },
+      uCloudScale: { value: 0.22 },
+      uCloudEdge: { value: new THREE.Vector2(0.5, 0.74) },
+      uCloudPainted: { value: 0 },
+      uCloudShade: { value: new THREE.Color(1, 1, 1) },
     };
     this.dome = new THREE.Mesh(
       new THREE.SphereGeometry(3000, 48, 24),
@@ -139,10 +195,20 @@ export class Environment {
     this.setNight(false);
   }
 
+  /** Switches the sky and light to a render style ('realistic', 'anime' or 'toy'). Returns the horizon colour. */
+  setStyle(style) {
+    this.style = LOOKS[style] ? style : 'realistic';
+    return this.setNight(this.night);
+  }
+
   setNight(night) {
     this.night = night;
-    const L = night ? LOOK.night : LOOK.day;
+    const L = LOOKS[this.style][night ? 'night' : 'day'];
     const u = this.uniforms;
+    u.uCloudScale.value = L.cloud.scale;
+    u.uCloudEdge.value.set(...L.cloud.edge);
+    u.uCloudPainted.value = L.cloud.painted;
+    u.uCloudShade.value.set(L.cloud.shade);
     u.uZenith.value.set(L.zenith);
     u.uHorizon.value.set(L.horizon);
     u.uSunColor.value.set(L.sun);
@@ -158,6 +224,7 @@ export class Environment {
     this.sun.color.set(L.sun);
     this.sun.intensity = L.sunI;
     this.sun.shadow.intensity = L.shadow;
+    styleUniforms.uSunRef.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
     this.dirty = true;
     return `#${new THREE.Color(L.horizon).getHexString()}`;
   }

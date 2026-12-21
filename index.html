@@ -36,6 +36,7 @@
     <div id="toolbar">
       <button id="btn-fly" title="Fly / overview (F)" aria-pressed="false">Fly <kbd>F</kbd></button>
       <button id="btn-night" title="Day / night (N)" aria-pressed="false">Night <kbd>N</kbd></button>
+      <button id="btn-style" title="Render style (V to change)">Realistic <kbd>V</kbd></button>
       <button id="btn-link" title="Copy a link to this spot">Copy link</button>
       <button id="btn-menu" title="Menu (Esc)">Menu</button>
     </div>
@@ -44,6 +45,7 @@
 
     <div id="touch-ui" hidden>
       <div id="joystick"><div id="knob"></div></div>
+      <button id="btn-jump" aria-label="Jump">Jump</button>
       <div id="fly-buttons" hidden>
         <button id="btn-up" aria-label="Fly up">▲</button>
         <button id="btn-down" aria-label="Fly down">▼</button>
@@ -63,13 +65,13 @@
         <div class="controls desktop-only">
           <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk</div>
           <div><span class="mouse">Mouse</span> or <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> look</div>
-          <div><kbd>Shift</kbd> sprint</div>
+          <div><kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump</div>
           <div><kbd>F</kbd> fly / overview, then <kbd>Space</kbd>/<kbd>C</kbd> up and down</div>
-          <div><kbd>N</kbd> day / night</div>
+          <div><kbd>N</kbd> day / night &nbsp; <kbd>V</kbd> render style</div>
           <div><kbd>/</kbd> search &nbsp; <kbd>Esc</kbd> menu</div>
         </div>
         <div class="controls touch-only">
-          <div>Left stick to walk (push all the way to run)</div>
+          <div>Left stick to walk (push all the way to run), Jump button to jump</div>
           <div>Drag anywhere else to look around</div>
         </div>
 
@@ -77,6 +79,13 @@
           <span>Places:</span>
           <button data-place="uiuc-quad">UIUC Main Quad</button>
         </div>
+
+        <fieldset class="styles">
+          <legend>Style</legend>
+          <label><input type="radio" name="style" value="realistic" checked /> Realistic</label>
+          <label><input type="radio" name="style" value="anime" /> Anime</label>
+          <label><input type="radio" name="style" value="toy" /> Toy</label>
+        </fieldset>
 
         <div class="options">
           <label><input type="checkbox" id="opt-reduced" /> Reduce motion</label>
