@@ -29,6 +29,9 @@
 
     <canvas id="minimap" title="Minimap: click to change zoom" aria-label="Minimap"></canvas>
 
+    <!-- Render style switcher (keys 1, 2, 3); main.js fills in a button per style. -->
+    <div id="style-switch" role="group" aria-label="Render style"></div>
+
     <div id="label" hidden aria-live="polite">
       <div class="name"></div>
       <div class="meta"></div>
@@ -36,8 +39,7 @@
 
     <div id="toolbar">
       <button id="btn-fly" title="Fly / overview (F)" aria-pressed="false">Fly <kbd>F</kbd></button>
-      <button id="btn-night" title="Day / night (N)" aria-pressed="false">Night <kbd>N</kbd></button>
-      <button id="btn-style" title="Render style (V to change)">Realistic <kbd>V</kbd></button>
+      <button id="btn-night" title="Time of day (N: day, golden hour, night)" aria-pressed="false">Day <kbd>N</kbd></button>
       <button id="btn-weather" title="Weather: clear or live (R)">Clear <kbd>R</kbd></button>
       <button id="btn-link" title="Copy a link to this spot">Copy link</button>
       <button id="btn-menu" title="Menu (Esc)">Menu</button>
@@ -70,12 +72,13 @@
           <div><span class="mouse">Mouse</span> or <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> look</div>
           <div><kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump</div>
           <div><kbd>F</kbd> fly / overview, then <kbd>Space</kbd>/<kbd>C</kbd> up and down</div>
-          <div><kbd>N</kbd> day / night &nbsp; <kbd>V</kbd> render style &nbsp; <kbd>R</kbd> live weather</div>
+          <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> render style &nbsp; <kbd>N</kbd> day, golden hour, night &nbsp; <kbd>R</kbd> live weather</div>
           <div><kbd>/</kbd> search &nbsp; <kbd>Esc</kbd> menu</div>
         </div>
         <div class="controls touch-only">
           <div>Left stick to walk (push all the way to run), Jump button to jump</div>
           <div>Drag anywhere else to look around</div>
+          <div>The buttons under the map switch the render style</div>
         </div>
 
         <div class="places">
@@ -86,8 +89,8 @@
         <fieldset class="styles">
           <legend>Style</legend>
           <label><input type="radio" name="style" value="realistic" checked /> Realistic</label>
-          <label><input type="radio" name="style" value="anime" /> Anime</label>
-          <label><input type="radio" name="style" value="toy" /> Toy</label>
+          <label><input type="radio" name="style" value="painterly" /> Painterly</label>
+          <label><input type="radio" name="style" value="lifesim" /> Life-sim</label>
         </fieldset>
 
         <fieldset class="styles weather">

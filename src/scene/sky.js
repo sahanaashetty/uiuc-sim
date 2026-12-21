@@ -13,46 +13,82 @@ import { CLEAR, overcastOf, fogDensityFor } from './weather.js';
 
 /** Direction toward the sun: afternoon light from the southwest, 45 degrees up. */
 export const SUN_DIR = new THREE.Vector3(-0.6, 0.78, 0.5).normalize();
+/** The golden hour's sun: low in the west-southwest, 15 degrees up, so shadows run long. */
+export const GOLDEN_SUN_DIR = new THREE.Vector3(-0.744, 0.259, 0.618).normalize();
+export const TIMES = ['day', 'golden', 'night'];
 
-// Sky and light for each render style (styles.js), by day and by night.
-// cloud: scale of the cloud layer, the noise range that becomes cloud (narrow = crisp edges),
-// and whether clouds are painted in two tones with a shaded side away from the sun.
+// Sky and light for each render style (styles.js), by time of day: 'day', 'golden' (hour) and
+// 'night'. The sky is a gradient from horizon to zenith, optionally through a `mid` colour at
+// `midAt` (0 horizon, 1 zenith, on a square-root scale). cloud: scale of the cloud layer, the
+// noise range that becomes cloud (narrow = crisp edges), and whether clouds are painted in two
+// tones (shade and lit colours) with a shaded side away from the sun. bakedShade: what distant
+// baked ground shadows multiply by; when absent it is worked out from the sky and sun light,
+// so they match the real-time shadows. `toon`: the style's shading is banded (sky light alone
+// lights the shade, full sun the rest). `weather`: the style's own sky colours under cloud, rain,
+// storm, snow and fog (see GREY).
 const SOFT_CLOUDS = { scale: 0.22, edge: [0.5, 0.74], painted: 0, shade: '#ffffff' };
-const LOOKS = {
+const PAINTED = { scale: 0.12, edge: [0.53, 0.6], painted: 1, shade: '#b8d2ea' };
+const PUFFY = { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#d6e4f4' };
+export const LOOKS = {
   realistic: {
     day: {
       zenith: '#4f86cc', horizon: '#c4d8ea', density: 0.0011, hemiSky: '#dce8f8', hemiGround: '#8b8068', hemi: 1.25,
-      sun: '#fff0d8', sunI: 2.6, shadow: 1, stars: 0, clouds: 1, night: 0, cloud: SOFT_CLOUDS,
+      sun: '#fff0d8', sunI: 2.6, shadow: 1, stars: 0, clouds: 1, night: 0, cloud: SOFT_CLOUDS, bakedShade: [0.5, 0.5, 0.5],
+    },
+    golden: {
+      zenith: '#5a86c4', mid: '#e3c8ad', midAt: 0.3, horizon: '#f2b483', density: 0.0012, hemiSky: '#c2bddc', hemiGround: '#8a6e58', hemi: 1.35,
+      sun: '#ffbf78', sunI: 3.4, shadow: 1, stars: 0, clouds: 1, night: 0, cloud: SOFT_CLOUDS, exposure: 1.25,
     },
     night: {
       zenith: '#03081a', horizon: '#141f38', density: 0.0015, hemiSky: '#5a6fa0', hemiGround: '#24221c', hemi: 1.35,
-      sun: '#a9bcff', sunI: 0.6, shadow: 0.55, stars: 1, clouds: 0.3, night: 1, cloud: SOFT_CLOUDS,
+      sun: '#a9bcff', sunI: 0.6, shadow: 0.55, stars: 1, clouds: 0.3, night: 1, cloud: SOFT_CLOUDS, bakedShade: [0.85, 0.85, 0.85],
     },
   },
-  // Deep blue sky, big crisp clouds, cool lavender shade and warm sun.
-  anime: {
+  // A watercolour sky, strong haze, a warm sun and a teal sky light, so shade is teal by day,
+  // lavender at the golden hour and deep blue under the moon. With banded shading, full sun plus
+  // sky light adds up to white, so lit surfaces show the palette's colours as they are.
+  painterly: {
+    toon: 1,
     day: {
-      zenith: '#2a78dc', horizon: '#bfe4ff', density: 0.0008, hemiSky: '#c3cdfa', hemiGround: '#9a90a8', hemi: 1.9,
-      sun: '#fff3e0', sunI: 2.6, shadow: 1, stars: 0, clouds: 1.1, night: 0,
-      cloud: { scale: 0.12, edge: [0.55, 0.6], painted: 1, shade: '#b0c0e8' },
+      zenith: '#3fa6d0', mid: '#8fd0e2', midAt: 0.45, horizon: '#d4f0f0', density: 0.0017, hemiSky: '#8fccff', hemiGround: '#a397e0', hemi: 2.51,
+      sun: '#ffd58b', sunI: 2.45, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: PAINTED,
+    },
+    golden: {
+      zenith: '#8ec5e0', mid: '#fde2b5', midAt: 0.32, horizon: '#f6b26b', density: 0.0019, hemiSky: '#b8adff', hemiGround: '#c9a0c8', hemi: 1.95,
+      sun: '#ffd84a', sunI: 2.6, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: { ...PAINTED, shade: '#d9a7b5', lit: '#ffe6c4' },
     },
     night: {
-      zenith: '#0a1340', horizon: '#2c4180', density: 0.0011, hemiSky: '#7c90d8', hemiGround: '#2a2540', hemi: 1.55,
-      sun: '#b8c8ff', sunI: 0.8, shadow: 0.7, stars: 1.5, clouds: 0.5, night: 1,
-      cloud: { scale: 0.12, edge: [0.55, 0.6], painted: 1, shade: '#53609a' },
+      zenith: '#0f1e3a', horizon: '#2b3f6b', density: 0.0016, hemiSky: '#4c66b0', hemiGround: '#352f5c', hemi: 1.5,
+      sun: '#a8c2ff', sunI: 0.95, shadow: 0.8, stars: 1.4, clouds: 0.5, night: 1, cloud: { ...PAINTED, shade: '#3a4a7a' },
+    },
+    weather: {
+      cloud: { day: ['#b9ccd6', '#e3ebee', '#aac3d3'], night: ['#1b2840', '#34476a', '#4b628c'] },
+      rain: { day: ['#7e95a6', '#b7c6cf', '#8ea6b8'], night: ['#121c30', '#26354f', '#3a4f72'] },
+      storm: { day: ['#5f7487', '#98aab6', '#7891a6'], night: ['#0c1424', '#1d2a42', '#30436a'] },
+      snow: { day: ['#c9ddeb', '#f2f7fa', '#c8dbee'], night: ['#28324f', '#56648a', '#8292c0'] },
+      fog: { day: ['#d3dee3', '#e8eef0', '#c6d6de'], night: ['#232f47', '#394963', '#55698c'] },
     },
   },
-  // Bright, soft and cheerful: pale sky, puffy clouds, strong fill light and light shadows.
-  toy: {
+  // Bright and clean: a pale blue sky with puffy clouds, strong fill light and gentle shadows.
+  lifesim: {
     day: {
-      zenith: '#4fa3f0', horizon: '#cfe9ff', density: 0.00045, hemiSky: '#f6f2ff', hemiGround: '#b8a682', hemi: 1.75,
-      sun: '#fff0d4', sunI: 2.2, shadow: 0.6, stars: 0, clouds: 1, night: 0,
-      cloud: { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#d4def2' },
+      zenith: '#8ed0f5', horizon: '#dcf2ff', density: 0.0005, hemiSky: '#eef4ff', hemiGround: '#cbbd96', hemi: 1.85,
+      sun: '#fff1d4', sunI: 2.15, shadow: 0.5, stars: 0, clouds: 1, night: 0, cloud: PUFFY,
+    },
+    golden: {
+      zenith: '#8ec2ea', mid: '#ffe6c2', midAt: 0.33, horizon: '#ffc98a', density: 0.0006, hemiSky: '#f4dcea', hemiGround: '#c9a888', hemi: 1.7,
+      sun: '#ffd29a', sunI: 2.1, shadow: 0.5, stars: 0, clouds: 1, night: 0, cloud: { ...PUFFY, shade: '#f0c4c4', lit: '#fff0dc' }, exposure: 1.12,
     },
     night: {
-      zenith: '#141f4c', horizon: '#3d4c80', density: 0.001, hemiSky: '#8e9fd8', hemiGround: '#3a3440', hemi: 1.8,
-      sun: '#c4d0ff', sunI: 0.7, shadow: 0.45, stars: 1, clouds: 0.45, night: 1,
-      cloud: { scale: 0.16, edge: [0.52, 0.6], painted: 1, shade: '#6b78a8' },
+      zenith: '#1a2a5c', horizon: '#3f5490', density: 0.001, hemiSky: '#93a6e0', hemiGround: '#3a3a55', hemi: 1.45,
+      sun: '#c4d0ff', sunI: 0.7, shadow: 0.45, stars: 1, clouds: 0.45, night: 1, cloud: { ...PUFFY, shade: '#6b78a8' },
+    },
+    weather: {
+      cloud: { day: ['#a9c4dc', '#e6eef5', '#e2ebf4'], night: ['#1c2850', '#3a4a7c', '#7d8fc6'] },
+      rain: { day: ['#8ea7bf', '#cbd8e3', '#d3dee9'], night: ['#17224a', '#304172', '#6f82bc'] },
+      storm: { day: ['#6f88a2', '#adbfcf', '#b9c9d8'], night: ['#121b3c', '#273660', '#5d70a8'] },
+      snow: { day: ['#c6dcf0', '#f4f9fc', '#eef4fb'], night: ['#2c3866', '#5d6c9c', '#9aa8d8'] },
+      fog: { day: ['#dbe5ec', '#eff4f7', '#e9eff4'], night: ['#26305a', '#3f4c7a', '#7c8cbf'] },
     },
   },
 };
@@ -78,6 +114,8 @@ void main() {
 
 const SKY_FRAGMENT = /* glsl */ `
 uniform vec3 uZenith;
+uniform vec3 uMid;
+uniform float uMidAt;
 uniform vec3 uHorizon;
 uniform vec3 uSunColor;
 uniform vec3 uSunDir;
@@ -107,7 +145,8 @@ float hash(vec3 p) {
 void main() {
   vec3 d = normalize(vDir);
   float h = max(d.y, 0.0);
-  vec3 col = mix(uHorizon, uZenith, pow(h, 0.5));
+  float tg = pow(h, 0.5);
+  vec3 col = tg < uMidAt ? mix(uHorizon, uMid, tg / uMidAt) : mix(uMid, uZenith, (tg - uMidAt) / (1.0 - uMidAt));
   float sd = max(dot(d, uSunDir), 0.0);
   float day = (1.0 - uNight) * uSunVis; // uSunVis: hidden behind overcast (weather.js)
   // Haze glow around the sun, then the disc (or a pale moon at night).
@@ -159,6 +198,10 @@ export class Environment {
     this.focus = new THREE.Vector3(Infinity, 0, 0);
     this.range = 0;
     this.night = false;
+    this.time = 'day';
+    this.sunDir = SUN_DIR.clone();
+    this.bakedShade = new THREE.Color(0.5, 0.5, 0.5);
+    this.exposure = 1;
     this.style = 'realistic';
 
     renderer.shadowMap.enabled = true;
@@ -180,6 +223,8 @@ export class Environment {
     scene.fog = new THREE.FogExp2(0xffffff, 0.001);
     this.uniforms = {
       uZenith: { value: new THREE.Color() },
+      uMid: { value: new THREE.Color() },
+      uMidAt: { value: 0.5 },
       uHorizon: { value: new THREE.Color() },
       uSunColor: { value: new THREE.Color() },
       uSunDir: { value: SUN_DIR.clone() },
@@ -215,40 +260,59 @@ export class Environment {
     this.dome.frustumCulled = false;
     this.dome.name = 'sky';
     scene.add(this.dome);
-    this.setNight(false);
+    this.setTime('day');
   }
 
-  /** Switches the sky and light to a render style ('realistic', 'anime' or 'toy'). Returns the horizon colour. */
+  /** Switches the sky and light to a render style ('realistic', 'painterly' or 'lifesim'). Returns the horizon colour. */
   setStyle(style) {
     this.style = LOOKS[style] ? style : 'realistic';
-    return this.setNight(this.night);
+    return this.apply();
   }
 
   /** Sets the weather (a state from weather.js) on top of the style's sky and light. Returns the horizon colour. */
   setWeather(w) {
     this.weather = w || CLEAR;
     this.nextFlash = -1;
-    return this.setNight(this.night);
+    return this.apply();
+  }
+
+  /** 'day', 'golden' (hour) or 'night'. The golden hour's sun is low, so shadows run long. Returns the horizon colour. */
+  setTime(time) {
+    this.time = TIMES.includes(time) ? time : 'day';
+    this.night = this.time === 'night';
+    this.sunDir.copy(this.time === 'golden' ? GOLDEN_SUN_DIR : SUN_DIR);
+    this.uniforms.uSunDir.value.copy(this.sunDir);
+    return this.apply();
   }
 
   setNight(night) {
-    this.night = night;
-    const L = LOOKS[this.style][night ? 'night' : 'day'];
+    return this.setTime(night ? 'night' : 'day');
+  }
+
+  /** Sky, fog and light for the current style, time of day and weather. Returns the horizon colour. */
+  apply() {
+    const look = LOOKS[this.style];
+    const L = look[this.time] || look.day;
     const u = this.uniforms;
-    // Weather pulls the sky toward a grey for its kind and dims the sun; Clear changes nothing.
+    // Weather pulls the sky toward the style's colours for its kind and dims the sun; Clear changes nothing.
     const W = this.weather;
     const k = overcastOf(W);
-    const G = GREY[greyKind(W)][night ? 'night' : 'day'];
+    const kind = greyKind(W);
+    const G = (look.weather?.[kind] || GREY[kind])[this.night ? 'night' : 'day'];
     const toward = (a, b) => new THREE.Color(a).lerp(new THREE.Color(b), k);
     const cover = Math.max(W.cloud, k);
     u.uCloudScale.value = L.cloud.scale;
     u.uCloudEdge.value.set(L.cloud.edge[0] - 0.22 * cover, L.cloud.edge[1] - 0.14 * cover);
     u.uCloudPainted.value = L.cloud.painted;
     u.uCloudShade.value.set(L.cloud.shade).lerp(new THREE.Color(G[1]).multiplyScalar(0.8), 0.7 * k);
-    u.uCloudLit.value.set('#ffffff').lerp(new THREE.Color(G[1]).multiplyScalar(1.12), 0.75 * k);
+    u.uCloudLit.value.set(L.cloud.lit || '#ffffff').lerp(new THREE.Color(G[1]).multiplyScalar(1.12), 0.75 * k);
     u.uZenith.value.copy(toward(L.zenith, G[0]));
     u.uHorizon.value.copy(toward(L.horizon, G[1]));
+    const mid = L.mid ? new THREE.Color(L.mid) : new THREE.Color(L.horizon).lerp(new THREE.Color(L.zenith), 0.5);
+    u.uMid.value.copy(mid.lerp(new THREE.Color(G[1]).lerp(new THREE.Color(G[0]), 0.5), k));
+    u.uMidAt.value = L.mid ? L.midAt : 0.5;
     u.uSunColor.value.set(L.sun);
+    this.exposure = L.exposure || 1; // the low golden sun would leave the ground dim; the app multiplies this in
     u.uSunVis.value = 1 - k;
     u.uStars.value = L.stars * (1 - k);
     u.uClouds.value = L.clouds;
@@ -263,6 +327,18 @@ export class Environment {
     this.sun.intensity = L.sunI * (1 - 0.8 * k);
     this.sun.shadow.intensity = L.shadow * (1 - 0.85 * k);
     styleUniforms.uSunRef.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
+
+    // Baked ground shadows: given, or what a cast shadow leaves of the light on flat ground
+    // (sky light plus the sun the shadow lets through), over full light.
+    if (L.bakedShade) this.bakedShade.setRGB(...L.bakedShade);
+    else {
+      const H = this.hemi.color.clone().multiplyScalar(this.hemi.intensity);
+      const S = this.sun.color.clone().multiplyScalar(L.sunI * (look.toon ? 1 : Math.max(0.05, this.sunDir.y)));
+      const through = 1 - L.shadow;
+      const ratio = (h, sv) => (h + sv * through) / Math.max(1e-4, h + sv);
+      this.bakedShade.setRGB(ratio(H.r, S.r), ratio(H.g, S.g), ratio(H.b, S.b));
+    }
+
     this.base = { hemiI: this.hemi.intensity, zenith: u.uZenith.value.clone(), horizon: u.uHorizon.value.clone() };
     this.flash = 0;
     this.dirty = true;
@@ -311,7 +387,7 @@ export class Environment {
     // Snap the focus to whole shadow-map texels (in light space) so static
     // shadow edges don't crawl when the map is re-rendered.
     const texel = (range * 2) / this.mapSize;
-    const zA = SUN_DIR;
+    const zA = this.sunDir;
     const xA = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), zA).normalize();
     const yA = new THREE.Vector3().crossVectors(zA, xA);
     const f = this.focus;
@@ -325,7 +401,7 @@ export class Environment {
     cam.right = cam.top = range;
     cam.updateProjectionMatrix();
     this.sun.target.position.copy(snapped);
-    this.sun.position.copy(snapped).addScaledVector(SUN_DIR, 700);
+    this.sun.position.copy(snapped).addScaledVector(this.sunDir, 700);
     this.sun.target.updateMatrixWorld();
     this.sun.updateMatrixWorld();
     this.renderer.shadowMap.needsUpdate = true;

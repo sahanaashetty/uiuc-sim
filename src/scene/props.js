@@ -1,12 +1,14 @@
 // Street furniture from OSM point features (benches, lamps, bins, bike racks,
 // bus stops, hydrants, signals, ...), plus hedges, walls and fences from barrier
-// ways. Everything is merged into a few meshes. Lamps glow at night.
+// ways. Everything is merged into a few meshes. Lamps glow at night. The Life-sim
+// style adds planters either side of building entrances.
 // Each prop's local +z faces the path or road it was turned toward.
 
 import * as THREE from 'three';
 import { GeoBuilder, toPairs } from './geo.js';
 import { makeHedgeTexture, makeFenceTexture, makeGlowTexture } from './textures.js';
 import { PROP_KINDS } from '../osm/process.js';
+import { stylizeObject } from './styles.js';
 
 const C = (hex) => new THREE.Color(hex);
 const COL = {
@@ -98,6 +100,11 @@ export function buildProps(area, { quality = 'high' } = {}) {
     group.add(m);
   }
 
+  // Planters for the Life-sim style, built the first time they're shown.
+  let planters = null;
+  const poolColor = poolMesh ? poolMesh.material.color.clone() : null;
+  const haloColor = haloPoints ? haloPoints.material.color.clone() : null;
+
   return {
     group,
     circles,
@@ -108,7 +115,54 @@ export function buildProps(area, { quality = 'high' } = {}) {
       if (poolMesh) poolMesh.visible = night;
       if (haloPoints) haloPoints.visible = night;
     },
+    /** Lamp light colours from a style's palette (styles.js); null restores them. */
+    setPalette(p) {
+      if (poolMesh) poolMesh.material.color.set(p?.lampPool || poolColor);
+      if (haloPoints) haloPoints.material.color.set(p?.lampPool || haloColor);
+    },
+    setPlanters(on) {
+      if (on && !planters && area.doors?.length) {
+        planters = buildPlanters(area.doors);
+        group.add(planters);
+      }
+      if (planters) planters.visible = on;
+    },
   };
+}
+
+/** Pairs of planters (a tidy box with a round shrub) beside each building entrance. */
+function buildPlanters(doors) {
+  const box = new GeoBuilder();
+  const shrubs = new GeoBuilder();
+  const ico = new THREE.IcosahedronGeometry(1, 1).toNonIndexed();
+  const ip = ico.attributes.position;
+  const cream = C('#f2eadb');
+  const soil = C('#6b5444');
+  for (const [x, z, nx, nz, main] of doors) {
+    const w = main ? 2.4 : 1.25;
+    const tx = -nz, tz = nx; // along the wall
+    const yaw = Math.atan2(-tz, tx);
+    for (const side of [-1, 1]) {
+      const along = side * (w / 2 + 0.75);
+      const px = x + tx * along + nx * 0.6, pz = z + tz * along + nz * 0.6;
+      box.box(px, 0, pz, 0.8, 0.5, 0.8, yaw, cream);
+      box.box(px, 0.5, pz, 0.68, 0.03, 0.68, yaw, soil);
+      const green = C('#5fb648').multiplyScalar(0.9 + ((Math.abs(px * 13.1 + pz * 7.7) % 1) * 0.2));
+      const r = 0.42, cy = 0.86;
+      for (let i = 0; i < ip.count; i += 3) {
+        const v = [0, 1, 2].map((k) => [ip.getX(i + k), ip.getY(i + k), ip.getZ(i + k)]);
+        const [a, b, c] = v.map(([vx, vy, vz]) => [px + vx * r, cy + vy * r * 0.9, pz + vz * r]);
+        shrubs.triN(a, b, c, v[0], v[1], v[2], green);
+      }
+    }
+  }
+  const group = new THREE.Group();
+  group.name = 'planters';
+  for (const m of [box.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), { name: 'planter-boxes' }), shrubs.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), { name: 'planter-shrubs' })]) {
+    if (m) group.add(m);
+  }
+  stylizeObject(group);
+  return group;
 }
 
 // ---------- props ----------

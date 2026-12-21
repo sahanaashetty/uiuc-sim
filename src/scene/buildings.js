@@ -8,7 +8,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
-import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures } from './textures.js';
+import { FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, makeFacadeTextures, makeRoofTextures, averageColor } from './textures.js';
+import { tintFor } from './styles.js';
 import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney, sideOf } from './features.js';
 
 const col = (hex) => new THREE.Color(hex);
@@ -83,7 +84,38 @@ function wallTint(b, style, r) {
   return c;
 }
 
-/** Builds every visible building and part. Returns { group, setNight, triangles, circles }. */
+// Which palette colour (styles.js) each facade style takes in the painted render styles.
+const FACADE_CLASS = {
+  brick: 'brick', georgian: 'brick', classical: 'brick', victorian: 'brick', housing: 'brick',
+  diaper: 'brick', graingerBase: 'brick', grainger: 'brick', brickPier: 'brick',
+  buff: 'buff', stone: 'stone', romanesque: 'stone', rubble: 'stone',
+  concrete: 'concrete', parking: 'concrete', industrial: 'concrete', glass: 'glass', curtain: 'glass',
+};
+const ROOF_CLASS = { flat: 'roofFlat', pitched: 'roof', metal: 'roofMetal' };
+const WARM_WINDOW = new THREE.Color('#ffce8c'); // the facade textures' lit-window colour
+
+/** Mean vertex colour of a geometry (linear). */
+function meanVertexColor(geometry) {
+  const a = geometry?.attributes.color;
+  const out = new THREE.Color(1, 1, 1);
+  if (!a) return out;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < a.count; i++) {
+    r += a.getX(i);
+    g += a.getY(i);
+    b += a.getZ(i);
+  }
+  return a.count ? out.setRGB(r / a.count, g / a.count, b / a.count) : out;
+}
+
+/** Average colour of a texture (cached on it); `region` as fractions [x0, y0, x1, y1]. */
+function textureAverage(tex, region) {
+  if (!tex) return new THREE.Color(1, 1, 1);
+  tex.userData.avg ||= averageColor(tex.image, region);
+  return tex.userData.avg;
+}
+
+/** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles }. */
 export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
   const scale = quality === 'high' ? 2 : 1;
   const textures = makeFacadeTextures(anisotropy, scale, { look });
@@ -125,19 +157,24 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     facadeMats[style] = mat;
     triangles += gb.triangles;
     const m = gb.mesh(mat, { name: `facade-${style}` });
+    mat.userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
   for (const [style, gb] of Object.entries(masonryB)) {
     triangles += gb.triangles;
     masonryMats[style] = new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true });
     const m = gb.mesh(masonryMats[style], { name: `masonry-${style}` });
+    masonryMats[style].userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
-  const pm = B.plain.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), { name: 'building-trim-doors' });
+  const plainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const pm = B.plain.mesh(plainMat, { name: 'building-trim-doors' });
+  plainMat.userData.vAvg = meanVertexColor(pm?.geometry);
   if (pm) group.add(pm);
   for (const [kind, gb] of Object.entries(roofs)) {
     triangles += gb.triangles;
     const m = gb.mesh(roofMats[kind], { name: `roofs-${kind}` });
+    roofMats[kind].userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
   // Textures for styles no building used are never uploaded; free them.
@@ -147,10 +184,25 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   }
 
   let current = look;
+  let palette = null;
+  const plainStrip = [PLAIN_U[0], 0, PLAIN_U[1], 1]; // plain wall at the left of every facade tile
+  /** Tints walls, roofs and trim onto a style's palette (styles.js); null restores the realistic colours. */
+  const setPalette = (p) => {
+    palette = p || null;
+    const tint = (mat, cls, base) => mat.color.copy(tintFor(palette?.[cls], base.clone().multiply(mat.userData.vAvg || new THREE.Color(1, 1, 1))));
+    for (const [style, mat] of Object.entries(facadeMats)) {
+      tint(mat, FACADE_CLASS[style] || 'concrete', textureAverage(mat.map, plainStrip));
+      mat.emissive.copy(palette ? tintFor(palette.windows, WARM_WINDOW) : new THREE.Color(1, 1, 1));
+    }
+    for (const [style, mat] of Object.entries(masonryMats)) tint(mat, FACADE_CLASS[style] || 'stone', textureAverage(mat.map));
+    for (const [kind, mat] of Object.entries(roofMats)) tint(mat, ROOF_CLASS[kind], textureAverage(mat.map));
+    tint(plainMat, 'trim', new THREE.Color(1, 1, 1));
+  };
   return {
     group,
     triangles,
     circles: B.circles,
+    setPalette,
     setNight(night) {
       for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
     },
@@ -176,6 +228,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
         roofMats[kind].map.dispose();
         roofMats[kind].map = rt[key];
       }
+      setPalette(palette); // the new textures have their own colours
     },
   };
 }

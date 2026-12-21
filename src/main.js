@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { buildWorld } from './scene/world.js';
-import { Environment } from './scene/sky.js';
-import { STYLES, STYLE_IDS, setStyleUniforms } from './scene/styles.js';
+import { Environment, TIMES } from './scene/sky.js';
+import { STYLES, STYLE_IDS, setStyleUniforms, styleUniforms, styleId } from './scene/styles.js';
+import { makeNoiseTexture } from './scene/textures.js';
 import { PostPass } from './scene/post.js';
 import { Precipitation, PRESETS, CLEAR, WEATHER_MODES, applyWeatherUniforms, fetchLiveWeather, overcastOf } from './scene/weather.js';
 import { Collider, viewpointFor } from './collision.js';
@@ -29,8 +30,10 @@ renderer.info.autoReset = false; // the stylized looks render twice a frame; cou
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(isTouch ? 70 : 62, window.innerWidth / window.innerHeight, 0.1, 4000);
 const env = new Environment(scene, renderer, { quality });
-// Outlines, grading and tilt-shift for the Anime and Toy styles (Realistic renders directly).
+// Rim light, bloom, soft occlusion and grading for the Painterly and Life-sim styles (Realistic renders directly).
 const post = new PostPass(renderer, { samples: isTouch ? 0 : 4 });
+// Low-frequency noise that gives the painted styles their brushed colour variation (styles.js).
+styleUniforms.uStyleNoise.value = makeNoiseTexture(256, 777);
 // Rain and snow around the camera (weather.js).
 const precip = new Precipitation(scene, { quality });
 
@@ -40,15 +43,15 @@ const player = new Player(camera, canvas, { touch: isTouch });
 const minimap = new Minimap($('minimap'));
 const label = new BuildingLabel($('label'), camera);
 
-const savedStyle = localStorage.getItem('style');
 const state = {
   area: null,
   world: null,
   collider: null,
   proj: null,
+  time: 'day', // 'day', 'golden' (hour) or 'night'
   night: false,
   loading: false,
-  style: STYLES[savedStyle] ? savedStyle : 'realistic',
+  style: styleId(localStorage.getItem('style')), // older saved names (anime, toy) map to their successors
   weatherMode: localStorage.getItem('weather') || 'clear', // 'clear', 'live' or a preset
   weather: CLEAR,
 };
@@ -73,6 +76,8 @@ function showArea(area, spawn) {
     look: STYLES[state.style].textures,
   });
   scene.add(world.group);
+  world.setWeather(state.weather);
+  world.setStyle(STYLES[state.style]);
 
   state.area = area;
   state.world = world;
@@ -271,8 +276,19 @@ canvas.addEventListener('mouseleave', () => label.setMouse(null));
 $('btn-start').addEventListener('click', start);
 $('btn-menu').addEventListener('click', pause);
 $('btn-fly').addEventListener('click', () => player.toggleFly());
-$('btn-night').addEventListener('click', toggleNight);
-$('btn-style').addEventListener('click', cycleStyle);
+$('btn-night').addEventListener('click', cycleTime);
+// The style switcher under the minimap: one button per style, built from styles.js.
+$('style-switch').replaceChildren(
+  ...STYLE_IDS.map((id) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.style = id;
+    b.title = `${STYLES[id].label} style (${STYLES[id].key})`;
+    b.innerHTML = `<kbd>${STYLES[id].key}</kbd> ${STYLES[id].label}`;
+    b.addEventListener('click', () => chooseStyle(id));
+    return b;
+  }),
+);
 document.querySelectorAll('input[name="style"]').forEach((el) =>
   el.addEventListener('change', () => {
     if (el.checked) applyStyle(el.value);
@@ -334,7 +350,10 @@ window.addEventListener('keydown', (e) => {
       document.exitPointerLock();
     }
     $('search-input').focus();
-  } else if (e.code === 'KeyN' && player.enabled) toggleNight();
+  } else if (/^(Digit|Numpad)[1-9]$/.test(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const id = STYLE_IDS.find((s) => STYLES[s].key === e.code.slice(-1));
+    if (id) chooseStyle(id);
+  } else if (e.code === 'KeyN' && player.enabled) cycleTime();
   else if (e.code === 'KeyV' && player.enabled) cycleStyle();
   else if (e.code === 'KeyR' && player.enabled) toggleWeather();
   else if (e.key === 'Escape' && !player.locked && performance.now() - pausedAt > 400) (overlay.hidden ? pause() : start());
@@ -398,11 +417,25 @@ if (isTouch) {
   }, { passive: false });
 }
 
-function toggleNight() {
-  state.night = !state.night;
-  $('btn-night').setAttribute('aria-pressed', String(state.night));
+const TIME_LABELS = { day: 'Day', golden: 'Golden hour', night: 'Night' };
+
+/** 'day', 'golden' (hour, a low warm sun with long shadows) or 'night'. */
+function setTime(time) {
+  state.time = TIMES.includes(time) ? time : 'day';
+  state.night = state.time === 'night';
+  const btn = $('btn-night');
+  btn.innerHTML = `${TIME_LABELS[state.time]} <kbd>N</kbd>`;
+  btn.setAttribute('aria-pressed', String(state.time !== 'day'));
+  btn.title = `Time of day: ${TIME_LABELS[state.time].toLowerCase()} (N: day, golden hour, night)`;
   applyLighting();
   precip.set(state.weather, state.night);
+}
+
+/** N: day, then golden hour, then night. */
+function cycleTime() {
+  setTime(TIMES[(TIMES.indexOf(state.time) + 1) % TIMES.length]);
+  setStatus(TIME_LABELS[state.time]);
+  setTimeout(() => setStatus(''), 2000);
 }
 
 // ---------- weather ----------
@@ -453,6 +486,10 @@ function showWeather(w) {
   precip.set(w, state.night);
   post.setOvercast(overcastOf(w));
   document.body.style.background = env.setWeather(w);
+  if (state.world) {
+    state.world.setWeather(w);
+    state.world.setBakedShade(env.bakedShade);
+  }
   weatherControls();
   if (w.live) weatherChip(`Live: ${w.label}${w.tempC == null ? '' : `, ${formatTemp(w.tempC)}`}`);
   else if (state.weatherMode !== 'live') weatherChip('');
@@ -484,34 +521,49 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refreshLiveWeather(); // cached for 10 minutes
 });
 
+/** Sky, light, fog and the ground's baked shadows for the current style, time of day and weather. */
 function applyLighting() {
-  document.body.style.background = env.setNight(state.night);
-  if (state.world) state.world.setNight(state.night);
+  document.body.style.background = env.setTime(state.time);
+  renderer.toneMappingExposure = STYLES[state.style].exposure * env.exposure;
+  if (state.world) {
+    state.world.setNight(state.night);
+    state.world.setSun(env.sunDir); // re-bakes ground shadows when the sun moves
+    state.world.setBakedShade(env.bakedShade);
+  }
 }
 
-/** Switches the render style: lighting and outlines are instant, painted textures take a moment. */
+/**
+ * Switches the render style in place: materials, palette, foliage, lighting, sky, fog, shadows,
+ * post-processing and the look of rain and snow. Nothing is reloaded.
+ */
 function applyStyle(id) {
-  if (!STYLES[id]) id = 'realistic';
+  id = styleId(id);
   state.style = id;
   const S = STYLES[id];
   setStyleUniforms(S);
-  renderer.toneMappingExposure = S.exposure;
   if (S.post) post.configure(S.post);
-  if (state.world) state.world.setLook(S.textures);
+  env.sun.shadow.radius = S.shadowRadius;
+  precip.setLook(S.precip);
+  if (state.world) state.world.setStyle(S);
   env.setStyle(id);
   applyLighting();
   localStorage.setItem('style', id);
-  $('btn-style').innerHTML = `${S.label} <kbd>V</kbd>`;
-  $('btn-style').title = `Render style: ${S.label} (V to change)`;
+  document.querySelectorAll('#style-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.style === id)));
   document.querySelectorAll('input[name="style"]').forEach((el) => (el.checked = el.value === id));
 }
 
-function cycleStyle() {
-  applyStyle(STYLE_IDS[(STYLE_IDS.indexOf(state.style) + 1) % STYLE_IDS.length]);
+/** A style picked with a key or a switcher button; says which, briefly. */
+function chooseStyle(id) {
+  if (id !== state.style) applyStyle(id);
   setStatus(`Style: ${STYLES[state.style].label}`);
   setTimeout(() => setStatus(''), 2000);
 }
+
+function cycleStyle() {
+  chooseStyle(STYLE_IDS[(STYLE_IDS.indexOf(state.style) + 1) % STYLE_IDS.length]);
+}
 applyStyle(state.style);
+setTime(state.time);
 setWeatherMode(state.weatherMode);
 
 window.addEventListener('resize', () => {
@@ -534,7 +586,7 @@ renderer.setAnimationLoop((now) => {
   env.update(camera, t);
   precip.update(camera, t, renderer);
   if (state.world) {
-    state.world.update(player.reducedMotion ? 0 : t);
+    state.world.update(player.reducedMotion ? 0 : t, camera);
     const live = env.shadowArea;
     state.world.setLiveShadow(live.x, live.z, live.r);
   }
@@ -559,4 +611,8 @@ renderer.setAnimationLoop((now) => {
 boot();
 
 // Handle for debugging and automated checks: open the page with ?debug.
-if (new URLSearchParams(location.search).has('debug')) window.__app = { THREE, camera, player, state, search, toggleNight, applyStyle, setWeatherMode, showWeather, precip, renderer, scene, env, post };
+if (new URLSearchParams(location.search).has('debug'))
+  window.__app = {
+    THREE, camera, player, state, search, applyStyle, setTime, setWeatherMode, showWeather, precip, renderer, scene, env, post,
+    toggleNight: () => setTime(state.night ? 'day' : 'night'),
+  };

@@ -1,9 +1,13 @@
-// One full-screen pass for the stylized looks. The scene renders into an HDR
-// target with a depth texture; this pass then adds ink outlines (where a pixel is
-// much nearer than a neighbour: silhouettes against the sky, the ground or things
-// behind), a soft glow around bright areas (from the target's mipmaps, so it is
-// nearly free), colour grading, a vignette and a tilt-shift blur, before tone mapping.
-// The ground and sky don't write depth, so they never get outlines themselves.
+// One full-screen pass for the painted looks. The scene renders into an HDR target
+// with a depth texture; this pass then adds, as a style asks (styles.js):
+//   - ink outlines where a pixel is much nearer than a neighbour;
+//   - a thin warm rim along edges seen against the sky (the pixel above is sky);
+//   - soft ambient occlusion in creases and highlighted ridges, read from depth alone:
+//     1/depth changes linearly across any flat face, so its second difference is zero
+//     there, positive in a crease and negative on a ridge;
+//   - a soft glow around bright areas (from the target's mipmaps, so it is nearly free),
+//     colour grading, a vignette and a tilt-shift blur, before tone mapping.
+// The ground and sky don't write depth, so they never get these effects themselves.
 // Realistic skips this pass and renders straight to the screen.
 
 import * as THREE from 'three';
@@ -28,14 +32,35 @@ uniform vec3 uInk;       // lines multiply the surface colour by this
 uniform float uInkFar;   // lines fade out by this distance (m)
 uniform float uSat;
 uniform float uContrast;
+uniform float uLift;
 uniform vec3 uGain;
 uniform float uVignette;
 uniform float uTilt;     // 0..1 tilt-shift strength
 uniform float uBloom;    // glow strength
+uniform float uBloomFrom; // brightness where glow starts
+uniform float uRim;      // warm rim on edges against the sky
+uniform vec3 uRimColor;
+uniform float uAO;       // crease darkening
+uniform float uCavity;   // ridge highlights and fine crease lines
+uniform float uProjScale; // pixels per metre at 1 m depth
+uniform mat4 uProjInv;
+uniform mat4 uCamWorld;
 varying vec2 vUv;
 
 float viewZ(vec2 uv) {
   return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar);
+}
+
+// 1 / view depth, or -1 where nothing wrote depth (sky, ground).
+float invZ(vec2 uv) {
+  float d = texture2D(tDepth, uv).x;
+  return d >= 1.0 ? -1.0 : 1.0 / viewZ(uv);
+}
+
+// World-space direction of the view ray through a screen point.
+vec3 rayDir(vec2 uv) {
+  vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  return normalize(mat3(uCamWorld) * (p.xyz / p.w));
 }
 
 vec3 discBlur(vec2 uv, float radius) {
@@ -63,10 +88,49 @@ void main() {
     float edge = smoothstep(0.025, 0.07, (far - z) / z) * (1.0 - smoothstep(uInkFar * 0.45, uInkFar, z));
     col = mix(col, col * uInk, edge * uOutline);
   }
+  float iz = invZ(vUv);
+  if (iz > 0.0 && (uAO > 0.0 || uCavity > 0.0)) {
+    float z = 1.0 / iz;
+    if (uCavity > 0.0) {
+      // Fine curvature: creases get a thin dark line, ridges catch a light edge (a bevel).
+      vec2 o = uTexel * uWidth * 1.5;
+      float a = invZ(vUv + vec2(o.x, 0.0)), b = invZ(vUv - vec2(o.x, 0.0));
+      float c = invZ(vUv + vec2(0.0, o.y)), d = invZ(vUv - vec2(0.0, o.y));
+      if (min(min(a, b), min(c, d)) > 0.0) {
+        float curv = ((a + b + c + d) * 0.25 - iz) * z;
+        col *= 1.0 - uCavity * clamp(curv * 30.0, -0.22, 0.3) * (1.0 - smoothstep(120.0, 300.0, z));
+      }
+    }
+    if (uAO > 0.0) {
+      // Soft occlusion: point pairs about 0.8 m apart; both nearer than this pixel means a crease.
+      float r = clamp(0.8 * uProjScale / z, 3.0, 42.0);
+      float occ = 0.0;
+      for (int i = 0; i < 4; i++) {
+        float ang = float(i) * 0.7854;
+        vec2 dv = vec2(cos(ang), sin(ang)) * r * uTexel;
+        float p1 = invZ(vUv + dv), p2 = invZ(vUv - dv);
+        if (p1 > 0.0 && p2 > 0.0 && abs(1.0 / p1 - z) < 3.0 && abs(1.0 / p2 - z) < 3.0) {
+          occ += clamp(((p1 + p2) * 0.5 - iz) * z * 5.0, 0.0, 1.0);
+        }
+      }
+      col *= 1.0 - uAO * 0.5 * occ * 0.25;
+    }
+  }
+  if (uRim > 0.0 && iz > 0.0) {
+    // Rim light: this pixel is on something, and the pixel just above it is open sky.
+    vec2 o = uTexel * uWidth * 1.5;
+    float sky = 0.0;
+    for (int i = -1; i <= 1; i++) {
+      vec2 uv = vUv + vec2(float(i) * o.x, o.y);
+      if (invZ(uv) < 0.0 && rayDir(uv).y > 0.0) sky += 1.0 / 3.0;
+    }
+    float rim = sky * (1.0 - smoothstep(150.0, 450.0, 1.0 / iz));
+    col = mix(col, col * 0.6 + uRimColor * 0.75, rim * uRim * 0.7);
+  }
   if (uBloom > 0.0) {
-    // Glow: blurry copies of the frame (mip levels), only where they are brighter than mid-grey.
+    // Glow: blurry copies of the frame (mip levels), only where they are brighter than a threshold.
     vec3 glow = textureLod(tColor, vUv, 4.0).rgb * 0.5 + textureLod(tColor, vUv, 6.0).rgb * 0.5;
-    col += max(glow - 0.55, 0.0) * uBloom;
+    col += max(glow - uBloomFrom, 0.0) * uBloom;
   }
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = max(mix(vec3(l), col, uSat), 0.0) * uGain;
@@ -74,6 +138,8 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   vec3 c = clamp((gl_FragColor.rgb - 0.5) * uContrast + 0.5, 0.0, 1.0);
+  // Lift: raise dark channels toward white, more on bright colours (pastels), little in the dark.
+  c = mix(c, vec3(1.0), uLift * (0.3 + 0.7 * dot(c, vec3(0.299, 0.587, 0.114))));
   c *= mix(1.0, smoothstep(0.82, 0.22, length((vUv - 0.5) * vec2(1.0, 0.85))), uVignette);
   gl_FragColor = vec4(c, 1.0);
 }`;
@@ -102,10 +168,19 @@ export class PostPass {
       uInkFar: { value: 300 },
       uSat: { value: 1 },
       uContrast: { value: 1 },
+      uLift: { value: 0 },
       uGain: { value: new THREE.Vector3(1, 1, 1) },
       uVignette: { value: 0 },
       uTilt: { value: 0 },
       uBloom: { value: 0 },
+      uBloomFrom: { value: 0.55 },
+      uRim: { value: 0 },
+      uRimColor: { value: new THREE.Vector3(1, 0.8, 0.5) },
+      uAO: { value: 0 },
+      uCavity: { value: 0 },
+      uProjScale: { value: 500 },
+      uProjInv: { value: new THREE.Matrix4() },
+      uCamWorld: { value: new THREE.Matrix4() },
     };
     this.quad = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
@@ -127,9 +202,15 @@ export class PostPass {
     u.uInkFar.value = p.inkFar;
     u.uSat.value = p.saturation * (1 - 0.3 * k); // grey weather mutes the colours a little
     u.uContrast.value = p.contrast;
+    u.uLift.value = p.lift || 0;
     u.uGain.value.set(...p.gain).multiplyScalar(1 - 0.1 * k);
     u.uVignette.value = p.vignette;
     u.uBloom.value = p.bloom || 0;
+    u.uBloomFrom.value = p.bloomFrom ?? 0.55;
+    u.uRim.value = p.rim || 0;
+    if (p.rimColor) u.uRimColor.value.set(...p.rimColor);
+    u.uAO.value = p.ao || 0;
+    u.uCavity.value = p.cavity || 0;
     this.tiltMax = p.tilt;
   }
 
@@ -155,6 +236,9 @@ export class PostPass {
     u.uTilt.value += (want - u.uTilt.value) * Math.min(1, dt * 3);
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
+    u.uProjInv.value.copy(camera.projectionMatrixInverse);
+    u.uCamWorld.value.copy(camera.matrixWorld);
+    u.uProjScale.value = camera.projectionMatrix.elements[5] * 0.5 * this.target.height;
     r.setRenderTarget(this.target);
     r.render(scene, camera);
     r.setRenderTarget(null);

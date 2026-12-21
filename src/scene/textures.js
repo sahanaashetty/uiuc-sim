@@ -47,6 +47,27 @@ function canvas(w, h) {
   return [c, c.getContext('2d')];
 }
 
+/**
+ * Average colour (linear) of an image or canvas over a region given as fractions [x0, y0, x1, y1].
+ * The render styles use it to tint each surface onto their palette (styles.js).
+ */
+export function averageColor(image, [x0, y0, x1, y1] = [0, 0, 1, 1]) {
+  const N = 48;
+  const [, g] = canvas(N, N);
+  g.imageSmoothingQuality = 'high';
+  const W = image.width, H = image.height;
+  g.drawImage(image, x0 * W, y0 * H, Math.max(1, (x1 - x0) * W), Math.max(1, (y1 - y0) * H), 0, 0, N, N);
+  const d = g.getImageData(0, 0, N, N).data;
+  let r = 0, gr = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    r += d[i];
+    gr += d[i + 1];
+    b += d[i + 2];
+  }
+  const n = (d.length / 4) * 255;
+  return new THREE.Color().setRGB(r / n, gr / n, b / n, THREE.SRGBColorSpace);
+}
+
 function shade(hex, k) {
   const c = new THREE.Color(hex);
   c.multiplyScalar(k);
@@ -56,7 +77,7 @@ function shade(hex, k) {
 // Masonry styles also get a window-free map for towers, gables, chimneys and piers.
 const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble', 'diaper', 'graingerBase', 'brickPier']);
 let noWindows = false;
-// The stylized looks (Anime, Toy) use "clean" painted textures: flat wall colour with a hint of
+// The painted looks (Painterly, Life-sim) use "clean" painted textures: flat wall colour with a hint of
 // brick or stone, bright glass with a highlight streak, and no per-brick noise or blinds.
 let clean = false;
 

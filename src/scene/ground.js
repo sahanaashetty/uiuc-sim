@@ -7,8 +7,8 @@
 
 import * as THREE from 'three';
 import { GeoBuilder, toPairs, rng } from './geo.js';
-import { styleUniforms } from './styles.js';
-import { weatherUniforms, WEATHER_GLSL } from './weather.js';
+import { styleUniforms, tintFor } from './styles.js';
+import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
 
 export const GROUND_COLORS = {
   base: '#97a37b',
@@ -67,7 +67,8 @@ function grainMaterial(kind, noise, opts = {}) {
         // Plowed: wet slush and a light dusting, so roads and paths stay visible in snow.
         diffuseColor.rgb *= 1.0 - 0.15 * uSnowCover;
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.82, 0.86), uSnowCover * ${kind === 0 ? '0.12' : '0.28'} * (0.7 + 0.6 * nA));`,
-      );
+      )
+      .replace('#include <opaque_fragment>', `${wetSheen('nA', '1.0')}\n#include <opaque_fragment>`);
   };
   mat.customProgramCacheKey = () => `grain${kind}`;
   return mat;
@@ -100,8 +101,13 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   // Baked sun shadows cover the whole area but fade out where real-time shadows take over.
   const uniforms = {
     uShade: { value: shadeTex },
-    uShadeK: { value: 0.5 },
+    uShadeCol: { value: new THREE.Color(0.5, 0.5, 0.5) }, // what a baked shadow multiplies by (sky.js picks it)
     uLive: { value: new THREE.Vector3(0, 0, 0) }, // x, z, radius of the real-time shadow area
+    // Render-style palette tints (styles.js) for lawns, car parks, paving and pavers.
+    uTintGrass: { value: new THREE.Color(1, 1, 1) },
+    uTintAsphalt: { value: new THREE.Color(1, 1, 1) },
+    uTintPaved: { value: new THREE.Color(1, 1, 1) },
+    uTintPavers: { value: new THREE.Color(1, 1, 1) },
   };
   const groundMat = new THREE.MeshLambertMaterial({ map, depthTest: false, depthWrite: false });
   groundMat.userData.noSnow = true; // its own snow, below: thick on lawns, thin on paving
@@ -115,13 +121,14 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform float uShadeK;\nuniform vec3 uLive;\nuniform float uGrain;\n${WEATHER_GLSL}`,
+        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\n${WEATHER_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         vec3 m = texture2D(uMask, vMapUv).rgb;
         vec2 w = vec2((vMapUv.x - 0.5) * uSize, (0.5 - vMapUv.y) * uSize);
+        diffuseColor.rgb *= clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0) * uTintGrass + m.r * uTintAsphalt + m.g * uTintPaved + m.b * uTintPavers;
         float nA = texture2D(uNoise, w * 0.31).r;
         float nB = texture2D(uNoise, w * 1.7).r;
         float nC = texture2D(uNoise, w * 0.043).r;
@@ -144,8 +151,10 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         vec3 snowCol = mix(vec3(0.85, 0.88, 0.93), vec3(0.97, 0.98, 1.0), clamp(0.55 + 0.5 * (nB - 0.5) + 0.6 * (nC - 0.5), 0.0, 1.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, clamp(snowK, 0.0, 1.0));
         float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
-        diffuseColor.rgb *= mix(1.0, uShadeK, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));`,
-      );
+        diffuseColor.rgb *= mix(vec3(1.0), uShadeCol, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));`,
+      )
+      // Wet car parks and paving reflect the sky; lawns only look damp.
+      .replace('#include <opaque_fragment>', `${wetSheen('nC + 0.35 * (nA - 0.5)', '0.12 + 0.88 * hard')}\n#include <opaque_fragment>`);
   };
   groundMat.customProgramCacheKey = () => 'painted-ground';
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(E * 2, E * 2).rotateX(-Math.PI / 2), groundMat);
@@ -196,10 +205,42 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     mesh.renderOrder = order;
     group.add(mesh);
   }
+  // Palette tints for the road and path layers, from their realistic colours.
+  const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
+  const farBase = colors.base.clone();
+  let sunKey = sunDir ? sunDir.toArray().join() : '';
+  let lawnCanvas = null;
+
   return {
     group,
-    setNight(night) {
-      uniforms.uShadeK.value = night ? 0.85 : 0.5;
+    extent: E,
+    map,
+    grassTint: uniforms.uTintGrass,
+    /** Multiplier for baked shadows (a THREE.Color from sky.js): grey in Realistic, tinted in the painted styles. */
+    setShade(color) {
+      uniforms.uShadeCol.value.copy(color);
+    },
+    /** Tints lawns, paving and roads onto a style's palette (styles.js); null restores them. */
+    setPalette(p) {
+      uniforms.uTintGrass.value.copy(tintFor(p?.grass, colors.grass));
+      uniforms.uTintAsphalt.value.copy(tintFor(p?.asphalt, colors.parking));
+      uniforms.uTintPaved.value.copy(tintFor(p?.path, colors.paved));
+      uniforms.uTintPavers.value.copy(tintFor(p?.pavers, colors.pavers));
+      for (const [layer, [cls, base]] of Object.entries(lineBase)) layers[layer][1].color.copy(tintFor(p?.[cls], base));
+      far.material.color.copy(farBase).multiply(uniforms.uTintGrass.value);
+    },
+    /** Re-bakes the ground shadows for a new sun direction (the golden hour's low sun). */
+    setSun(dir) {
+      const key = dir.toArray().join();
+      if (key === sunKey) return;
+      sunKey = key;
+      shadeTex.image = paintShadows(area, E, px / 4, trees, dir);
+      shadeTex.needsUpdate = true;
+    },
+    /** Lawn mask over the ground texture's square (white = grass grows), painted on first use. */
+    lawnMask() {
+      lawnCanvas ||= paintLawn(area, E, mask, openings);
+      return lawnCanvas;
     },
     /** Where real-time shadows are drawn, so baked ones fade out there. */
     setLiveShadow(x, z, r) {
@@ -460,6 +501,64 @@ function paint(area, E, px, trees, openings = []) {
     g.fill();
   }
   return { color, mask };
+}
+
+const NO_GRASS = new Set(['sand', 'dirt', 'farmland', 'water']);
+
+/**
+ * Where grass blades grow (white): the soft ground in the area mask, minus bare earth, roads and paths,
+ * building footprints and creek openings. Same square and resolution as the area mask.
+ */
+function paintLawn(area, E, mask, openings) {
+  const c = document.createElement('canvas');
+  c.width = mask.width;
+  c.height = mask.height;
+  const g = c.getContext('2d');
+  // Lawn wherever the area mask has no hard surface (its channels are all dark).
+  const src = mask.getContext('2d').getImageData(0, 0, mask.width, mask.height);
+  const d = src.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const v = d[i] + d[i + 1] + d[i + 2] < 60 ? 255 : 0;
+    d[i] = d[i + 1] = d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  g.putImageData(src, 0, 0);
+  const s = c.width / (2 * E);
+  g.setTransform(s, 0, 0, s, E * s, E * s);
+  g.fillStyle = g.strokeStyle = '#000';
+  g.lineCap = g.lineJoin = 'round';
+  const ring = (f) => {
+    g.moveTo(f[0], f[1]);
+    for (let i = 2; i < f.length; i += 2) g.lineTo(f[i], f[i + 1]);
+    g.closePath();
+  };
+  for (const a of area.areas || []) {
+    if (!NO_GRASS.has(a.kind)) continue;
+    g.beginPath();
+    ring(a.outer);
+    g.fill();
+  }
+  for (const l of area.lines || []) {
+    g.lineWidth = l.w + (l.kind === 'road' ? 1.6 : 0.5);
+    g.beginPath();
+    l.pts.forEach((v, i) => (i % 2 ? null : i ? g.lineTo(v, l.pts[i + 1]) : g.moveTo(v, l.pts[i + 1])));
+    g.stroke();
+  }
+  g.lineWidth = 0.8;
+  for (const b of [...area.buildings, ...(area.parts || [])]) {
+    if ((b.min || 0) > 0.5) continue;
+    g.beginPath();
+    ring(b.outer);
+    g.fill();
+    g.stroke();
+  }
+  for (const o of openings) {
+    g.beginPath();
+    o.forEach(([x, z], i) => (i ? g.lineTo(x, z) : g.moveTo(x, z)));
+    g.closePath();
+    g.fill();
+  }
+  return c;
 }
 
 /**

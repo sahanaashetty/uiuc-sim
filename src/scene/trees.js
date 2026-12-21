@@ -2,11 +2,14 @@
 // mesh), and leaf clusters drawn as camera-facing, alpha-tested cards (one
 // merged mesh per leaf texture). The same billboard trick runs in the shadow
 // pass, where the cards turn to face the sun, so crowns cast leafy shadows.
+// The painted render styles swap the cards for foliage blobs: a few soft, lumpy
+// clusters per crown (pines get stacked cones), instanced, swaying in the wind,
+// coloured from the style's palette by season and weather.
 
 import * as THREE from 'three';
 import { GeoBuilder, rng } from './geo.js';
-import { makeLeafTexture, makeBarkTexture } from './textures.js';
-import { styleUniforms } from './styles.js';
+import { makeLeafTexture, makeBarkTexture, averageColor } from './textures.js';
+import { styleUniforms, stylizeMaterial, tintFor } from './styles.js';
 import { weatherUniforms } from './weather.js';
 
 // Leaf colour multipliers per tint group (see TREE_FORMS / GENUS in process.js):
@@ -65,7 +68,7 @@ function patchLeafShader(shader, uniforms, withNormal) {
   }
   if (withNormal) {
     // Round the crown: tilt each card's normal toward its corners. Cel shading turns that
-    // gradient into a hard line across each card, so the Anime style tilts less (styles.js).
+    // gradient into a hard line across each card, so the banded Painterly style tilts less (styles.js).
     shader.uniforms.uLeafTilt = styleUniforms.uLeafTilt;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nuniform float uLeafTilt;')
@@ -74,6 +77,94 @@ function patchLeafShader(shader, uniforms, withNormal) {
         'vec3 objectNormal = normalize( normal + 0.55 * uLeafTilt * normalize( leafSpread() + vec3( 0.0, 1e-4, 0.0 ) ) );',
       );
   }
+}
+
+// Foliage blobs: unit spheres (or cones) placed per cluster. aBlob: x 1 for broadleaf, 0 for
+// conifer; y a random seed; z height within the crown (0 bottom, 1 top).
+const BLOB_HEAD = /* glsl */ `
+attribute vec3 aBlob;
+uniform float uTime;
+uniform float uWindSway;
+uniform float uBare;
+`;
+const BLOB_BEGIN = /* glsl */ `
+	vec3 transformed = vec3( position );
+	// Soft, lumpy clusters rather than balls.
+	float sd = aBlob.y * 6.2832;
+	float lump = sin( position.x * 3.1 + sd ) * sin( position.y * 2.7 + sd * 0.5 ) * sin( position.z * 3.3 + sd * 0.3 );
+	transformed *= ( 1.0 + 0.16 * lump ) * ( 1.0 - uBare * aBlob.x ); // leafless broadleaf trees collapse away
+	// The crown sways in the wind, its top most (weather.js).
+	vec3 ip = vec3( instanceMatrix[ 3 ] );
+	float sw = sin( uTime * ( 1.3 + 1.4 * uWindSway ) + ip.x * 0.27 + ip.z * 0.21 ) * ( 0.04 + 0.12 * uWindSway ) * ( 0.4 + 0.6 * aBlob.z );
+	transformed += vec3( sw, 0.0, sw * 0.6 ) / max( length( vec3( instanceMatrix[ 0 ] ) ), 0.1 );
+`;
+
+function patchBlobShader(shader, uniforms, withNormal) {
+  shader.uniforms.uTime = uniforms.uTime;
+  shader.uniforms.uBare = uniforms.uBare;
+  shader.uniforms.uWindSway = weatherUniforms.uWindSway;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', `#include <common>\n${BLOB_HEAD}`)
+    .replace('#include <begin_vertex>', BLOB_BEGIN);
+  // Normals bent upward: tops catch the light and undersides stay soft.
+  if (withNormal) shader.vertexShader = shader.vertexShader.replace('#include <beginnormal_vertex>', 'vec3 objectNormal = normalize( normal + vec3( 0.0, 0.35, 0.0 ) );');
+}
+
+/** One instanced layer of foliage blobs from records [x, y, z, radius, height, tint, broadleaf, seed, up]. */
+/**
+ * Foliage blobs as instanced meshes, one per 160 m tile of the map, so three.js skips the tiles
+ * outside the view (and outside the shadow camera) instead of drawing every tree every frame.
+ * Tiles share the geometry's buffers and one material; each has its own per-blob attribute.
+ */
+function blobLayer(records, geometry, uniforms, name) {
+  const mat = new THREE.MeshLambertMaterial();
+  mat.onBeforeCompile = (shader) => patchBlobShader(shader, uniforms, true);
+  mat.customProgramCacheKey = () => 'foliage-blobs';
+  stylizeMaterial(mat);
+  const depth = new THREE.MeshDepthMaterial();
+  depth.onBeforeCompile = (shader) => patchBlobShader(shader, uniforms, false);
+  depth.customProgramCacheKey = () => 'foliage-blobs-depth';
+
+  const TILE = 160;
+  const tiles = new Map();
+  for (let i = 0; i < records.length / 9; i++) {
+    const key = `${Math.floor(records[i * 9] / TILE)},${Math.floor(records[i * 9 + 2] / TILE)}`;
+    if (!tiles.has(key)) tiles.set(key, []);
+    tiles.get(key).push(i);
+  }
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const white = new THREE.Color(1, 1, 1);
+  const meshes = [];
+  for (const [key, ids] of tiles) {
+    const g = new THREE.BufferGeometry();
+    g.index = geometry.index;
+    for (const [k, attr] of Object.entries(geometry.attributes)) g.setAttribute(k, attr);
+    g.boundingSphere = geometry.boundingSphere || (geometry.computeBoundingSphere(), geometry.boundingSphere);
+    const info = new Float32Array(ids.length * 3);
+    const own = new Float32Array(ids.length * 9);
+    const mesh = new THREE.InstancedMesh(g, mat, ids.length);
+    ids.forEach((i, j) => {
+      const o = i * 9;
+      own.set(records.subarray ? records.subarray(o, o + 9) : records.slice(o, o + 9), j * 9);
+      q.setFromAxisAngle(up, records[o + 7] * 37.7 + i);
+      m4.compose(new THREE.Vector3(records[o], records[o + 1], records[o + 2]), q, new THREE.Vector3(records[o + 3], records[o + 4], records[o + 3]));
+      mesh.setMatrixAt(j, m4);
+      info.set([records[o + 6], records[o + 7], records[o + 8]], j * 3);
+      mesh.setColorAt(j, white);
+    });
+    g.setAttribute('aBlob', new THREE.InstancedBufferAttribute(info, 3));
+    mesh.computeBoundingSphere();
+    mesh.boundingSphere.radius += 3; // lumps and sway move vertices a little past the blob's sphere
+    mesh.customDepthMaterial = depth;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.name = `${name}-${key}`;
+    mesh.userData.records = own;
+    meshes.push(mesh);
+  }
+  return meshes;
 }
 
 /**
@@ -91,6 +182,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   const wood = new GeoBuilder();
   const leaves = { broad: new CardBuilder(), needle: new CardBuilder() };
   const sides = { trunk: low ? 5 : 7, limb: low ? 4 : 5 };
+  const blobs = { round: [], cone: [] }; // foliage blob records for the painted styles
 
   for (const t of trees) {
     const [x, z, form = 0, h = 12, r = 4, tint = 0] = t;
@@ -100,11 +192,11 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     circles.push([x, z, rt + 0.05]);
     const bark = new THREE.Color(BARK).multiplyScalar(0.8 + R() * 0.35);
     const leaf = new THREE.Color(TINTS[tint] || TINTS[0]).multiplyScalar(0.88 + R() * 0.24);
-    if (f.shape === 'cone') addConifer(wood, leaves.needle, x, z, h, r, rt, bark, leaf, R, sides, low);
-    else addBroadleaf(wood, leaves.broad, x, z, h, r, rt, f, bark, leaf, R, sides, low || many);
+    if (f.shape === 'cone') addConifer(wood, leaves.needle, x, z, h, r, rt, bark, leaf, R, sides, low, blobs.cone, tint);
+    else addBroadleaf(wood, leaves.broad, x, z, h, r, rt, f, bark, leaf, R, sides, low || many, blobs.round, tint);
   }
 
-  const uniforms = { uTime: { value: 0 } };
+  const uniforms = { uTime: { value: 0 }, uBare: { value: 0 } };
   const barkMat = new THREE.MeshLambertMaterial({ map: makeBarkTexture(), vertexColors: true });
   const woodMesh = wood.mesh(barkMat, { name: 'tree-wood' });
   if (woodMesh) {
@@ -113,6 +205,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   }
   let triangles = wood.triangles;
   const leafMats = {};
+  const cardMeshes = [];
   for (const [kind, cb] of Object.entries(leaves)) {
     if (!cb.count) continue;
     const map = makeLeafTexture(kind, { look });
@@ -131,8 +224,56 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     mesh.frustumCulled = false; // positions are card centres; the cards reach past them
     mesh.name = `tree-leaves-${kind}`;
     group.add(mesh);
+    cardMeshes.push(mesh);
     triangles += cb.count * 2;
   }
+
+  // Foliage blobs are built the first time a painted style asks for them.
+  let blobMeshes = null;
+  const ensureBlobs = () => {
+    if (blobMeshes) return blobMeshes;
+    const ico = new THREE.IcosahedronGeometry(1, low ? 1 : 2);
+    const cone = new THREE.ConeGeometry(1, 1, low ? 8 : 12, 3).translate(0, 0.5, 0);
+    blobMeshes = [
+      ...(blobs.round.length ? blobLayer(blobs.round, ico, uniforms, 'tree-blobs') : []),
+      ...(blobs.cone.length ? blobLayer(blobs.cone, cone, uniforms, 'tree-cones') : []),
+    ];
+    for (const m of blobMeshes) group.add(m);
+    return blobMeshes;
+  };
+  const barkBase = new THREE.Color(BARK).multiply(averageColor(barkMat.map.image));
+  let foliage = 'cards';
+  let palette = null;
+  let conditions = {};
+
+  /** Colours every blob from the palette: by tint group, season (spring, fall) and weather (rain darkens). */
+  const paintBlobs = () => {
+    if (!blobMeshes || !palette) return;
+    const { season = 'summer', rain = false, snow = false } = conditions;
+    const C = new THREE.Color();
+    const wet = new THREE.Color(palette.rainFoliage);
+    const frac = (v) => v - Math.floor(v);
+    for (const mesh of blobMeshes) {
+      const rec = mesh.userData.records;
+      for (let i = 0; i < mesh.count; i++) {
+        const o = i * 9;
+        const [tint, broad, seed, up] = [rec[o + 5], rec[o + 6], rec[o + 7], rec[o + 8]];
+        let hex = palette.foliage[tint] || palette.foliage[0];
+        if (broad && season === 'fall') hex = palette.fall[Math.floor(seed * 997) % palette.fall.length];
+        else if (broad && season === 'spring') {
+          const blossom = tint === 5 || frac(seed * 31.7) < 0.15;
+          hex = blossom ? palette.blossom[Math.floor(seed * 911) % palette.blossom.length] : palette.spring;
+        }
+        C.set(hex);
+        if (rain && broad && season !== 'fall') C.lerp(wet, 0.6);
+        // A little variation per tree, and lower clusters a shade darker.
+        C.multiplyScalar((0.9 + 0.2 * frac(seed * 13.7)) * (0.9 + 0.14 * up));
+        mesh.setColorAt(i, C);
+      }
+      mesh.instanceColor.needsUpdate = true;
+    }
+    uniforms.uBare.value = palette.bareInSnow && snow ? 1 : 0;
+  };
 
   return {
     group,
@@ -140,6 +281,24 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     triangles,
     update(t) {
       uniforms.uTime.value = t;
+    },
+    /** 'cards' (detailed leaf clusters, Realistic) or 'blobs' (the painted styles). */
+    setFoliage(mode) {
+      foliage = mode === 'blobs' && (blobs.round.length || blobs.cone.length) ? 'blobs' : 'cards';
+      if (foliage === 'blobs') ensureBlobs();
+      for (const m of cardMeshes) m.visible = foliage === 'cards';
+      for (const m of blobMeshes || []) m.visible = foliage === 'blobs';
+      paintBlobs();
+    },
+    /** A style's palette (styles.js) or null, and { season, rain, snow } for the blob colours. */
+    setPalette(p, cond = {}) {
+      palette = p || null;
+      conditions = cond;
+      barkMat.color.copy(tintFor(palette?.bark, barkBase));
+      paintBlobs();
+    },
+    get blobTriangles() {
+      return (blobMeshes || []).reduce((s, m) => s + m.count * (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3, 0);
     },
     /** Switches leaf clusters between 'detailed' leaves and 'clean' round puffs. */
     setLook(next) {
@@ -154,7 +313,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   };
 }
 
-function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simple) {
+function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simple, blobs = [], tint = 0) {
   const crownBase = h * f.base;
   const hh = ((h - crownBase) / 2) * (f.tall || 1) * (f.flat || 1);
   const cy = h - hh; // crown centre height
@@ -209,9 +368,30 @@ function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simp
     cards.add(x + lean[0] + px, py, z + lean[1] + pz, size * (0.85 + R() * 0.3), R() * Math.PI * 2, out, leaf.clone().multiplyScalar(shadeK), R() < 0.5);
   }
   cards.add(x + lean[0], cy, z + lean[1], r * 0.8, R() * Math.PI * 2, [0, 0.4, 0], leaf.clone().multiplyScalar(0.7), R() < 0.5);
+
+  // Foliage blobs (painted styles): a few big soft clusters on the crown's shell, plus a core.
+  const nb = Math.max(4, Math.min(8, Math.round(3 + r * 0.55)));
+  const seed = R();
+  for (let k = 0; k < nb; k++) {
+    const yN = 1 - ((k + 0.5) / nb) * 2;
+    const ring = Math.sqrt(Math.max(0, 1 - yN * yN));
+    const a = k * gold + R() * 0.8;
+    const fr = 0.42 + R() * 0.18;
+    let px = Math.cos(a) * ring * r * fr;
+    let pz = Math.sin(a) * ring * r * fr;
+    if (f.shape === 'vase') {
+      const widen = 0.5 + 0.5 * ((yN + 1) / 2);
+      px *= widen;
+      pz *= widen;
+    }
+    const s = r * (0.5 + R() * 0.14);
+    blobs.push(x + lean[0] + px, cy + yN * hh * fr * 0.85, z + lean[1] + pz, s, s * Math.min(1.15, Math.max(0.7, hh / r)), tint, 1, seed, (yN + 1) / 2);
+  }
+  const core = r * 0.72;
+  blobs.push(x + lean[0], cy, z + lean[1], core, core * Math.min(1.15, Math.max(0.75, hh / r)), tint, 1, seed, 0.5);
 }
 
-function addConifer(wood, cards, x, z, h, r, rt, bark, leaf, R, sides, low) {
+function addConifer(wood, cards, x, z, h, r, rt, bark, leaf, R, sides, low, cones = [], tint = 4) {
   const base = h * FORM[5].base;
   wood.tube([x, 0, z], [x, h * 0.9, z], rt, rt * 0.12, sides.trunk, bark, { vLen: 1.6 });
   const tiers = Math.max(4, Math.min(low ? 6 : 9, Math.round((h - base) / 1.7)));
@@ -227,6 +407,15 @@ function addConifer(wood, cards, x, z, h, r, rt, bark, leaf, R, sides, low) {
       cards.add(x + Math.cos(a) * off, y, z + Math.sin(a) * off, tierR * 0.82, R() * Math.PI * 2, [Math.cos(a) * 0.6, 0.45, Math.sin(a) * 0.6],
         leaf.clone().multiplyScalar(0.72 + 0.38 * t), R() < 0.5);
     }
+  }
+  // Stacked cones for the painted styles, overlapping so the tiers read as one soft pine.
+  const n = Math.max(3, Math.min(5, Math.round((h - base) / 3.2)));
+  const seed = R();
+  const span = h - base;
+  for (let k = 0; k < n; k++) {
+    const t0 = k / n;
+    const tierR = (r * (1 - t0 * 0.72) + 0.3) * 1.05;
+    cones.push(x, base + t0 * span * 0.88, z, tierR, (span / n) * 1.9, tint, 0, seed, t0);
   }
 }
 

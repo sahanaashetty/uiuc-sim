@@ -21,6 +21,24 @@ export const weatherUniforms = {
   uWindSway: { value: 0 }, // extra leaf sway
 };
 
+/**
+ * Wet paving reflects the sky: a soft sheen of the horizon (fog) colour, strongest at grazing
+ * angles and in puddle-shaped patches. GLSL for a Lambert fragment shader's main(), placed just
+ * before #include <opaque_fragment>; `puddle` (0–1 noise) and `hard` (0–1, how much of the
+ * surface is paving) are GLSL expressions.
+ */
+export const wetSheen = (puddle, hard) => `
+#ifdef USE_FOG
+	if ( uWet > 0.0 ) {
+		vec3 upV = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+		float cosV = clamp( dot( normalize( vViewPosition ), upV ), 0.0, 1.0 );
+		float fres = 0.04 + 0.96 * pow( 1.0 - cosV, 5.0 );
+		float wetK = uWet * ( ${hard} ) * ( 0.08 + 0.92 * fres ) * ( 0.55 + 0.45 * smoothstep( 0.4, 0.7, ${puddle} ) );
+		outgoingLight = mix( outgoingLight, fogColor, clamp( wetK, 0.0, 0.55 ) );
+	}
+#endif
+`;
+
 /** GLSL declarations for weatherUniforms; guarded, so two patches on one shader can both include it. */
 export const WEATHER_GLSL = `#ifndef WEATHER_UNIFORMS
 #define WEATHER_UNIFORMS
@@ -190,17 +208,19 @@ uniform vec3 uBox;
 uniform vec3 uVel;
 uniform float uScale;
 uniform float uSize;
+uniform float uWander;
+uniform float uMaxPx;
 varying float vA;
 void main() {
   vec3 p = position * uBox + uVel * uTime;
-  p.x += sin(uTime * 0.9 + position.y * 37.0) * 0.6; // flakes wander as they fall
-  p.z += cos(uTime * 0.7 + position.x * 29.0) * 0.6;
+  p.x += sin(uTime * 0.9 + position.y * 37.0) * uWander; // flakes wander as they fall
+  p.z += cos(uTime * 0.7 + position.x * 29.0) * uWander;
   p = mod(p - uCam + 0.5 * uBox, uBox) - 0.5 * uBox + uCam;
   vec3 rel = p - uCam;
   vA = (1.0 - smoothstep(0.36, 0.5, max(abs(rel.x), abs(rel.z)) / uBox.x)) * step(0.0, p.y);
   vec4 mv = viewMatrix * vec4(p, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = clamp(uSize * (0.6 + 0.8 * fract(position.z * 13.0)) * uScale / max(-mv.z, 0.1), 1.0, 28.0);
+  gl_PointSize = clamp(uSize * (0.6 + 0.8 * fract(position.z * 13.0)) * uScale / max(-mv.z, 0.1), 1.0, uMaxPx);
 }`;
 
 const FLAT_FRAGMENT = /* glsl */ `
@@ -216,11 +236,29 @@ void main() {
 const FLAKE_FRAGMENT = /* glsl */ `
 uniform vec3 uColor;
 uniform float uAlpha;
+uniform float uSoft;
 varying float vA;
 void main() {
-  float a = smoothstep(0.5, 0.15, length(gl_PointCoord - 0.5)) * uAlpha * vA;
+  float r = length(gl_PointCoord - 0.5);
+  float a = mix(smoothstep(0.5, 0.15, r), smoothstep(0.5, 0.0, r) * 1.25, uSoft) * uAlpha * vA;
   if (a < 0.01) discard;
   gl_FragColor = vec4(uColor, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+// Puffy rain: each drop is a soft upright capsule with a small glint, instead of a thin streak.
+const PUFFY_FRAGMENT = /* glsl */ `
+uniform vec3 uColor;
+uniform float uAlpha;
+varying float vA;
+void main() {
+  vec2 c = gl_PointCoord - 0.5;
+  float d = length(vec2(c.x * 1.1, max(abs(c.y) - 0.2, 0.0)));
+  float a = smoothstep(0.15, 0.07, d) * uAlpha * vA;
+  if (a < 0.01) discard;
+  float glint = smoothstep(0.07, 0.0, length(c - vec2(-0.03, -0.16)));
+  gl_FragColor = vec4(mix(uColor, vec3(1.0), glint * 0.7), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
@@ -269,6 +307,9 @@ export class Precipitation {
       uVel: { value: new THREE.Vector3(0, -1.1, 0) },
       uScale: { value: 500 },
       uSize: { value: 0.05 },
+      uWander: { value: 0.6 },
+      uMaxPx: { value: 28 },
+      uSoft: { value: 0 },
       uColor: { value: new THREE.Color('#ffffff') },
       uAlpha: { value: 0.92 },
     };
@@ -276,9 +317,30 @@ export class Precipitation {
       sg,
       new THREE.ShaderMaterial({ uniforms: this.snowU, vertexShader: SNOW_VERTEX, fragmentShader: FLAKE_FRAGMENT, transparent: true, depthWrite: false, fog: false }),
     );
+
+    // The 'puffy' look's rain: fewer, slower, rounded drops. Shares the snow's random points.
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', sg.getAttribute('position'));
+    this.puffU = {
+      uTime: { value: 0 },
+      uCam: { value: new THREE.Vector3() },
+      uBox: { value: new THREE.Vector3(36, 22, 36) },
+      uVel: { value: new THREE.Vector3(0, -6, 0) },
+      uScale: { value: 500 },
+      uSize: { value: 0.32 },
+      uWander: { value: 0 },
+      uMaxPx: { value: 44 },
+      uColor: { value: new THREE.Color('#d6e8ff') },
+      uAlpha: { value: 0.7 },
+    };
+    this.puffRain = new THREE.Points(
+      pg,
+      new THREE.ShaderMaterial({ uniforms: this.puffU, vertexShader: SNOW_VERTEX, fragmentShader: PUFFY_FRAGMENT, transparent: true, depthWrite: false, fog: false }),
+    );
+    this.look = 'fine';
     this.enabled = true;
     this.last = null;
-    for (const o of [this.rain, this.snow]) {
+    for (const o of [this.rain, this.snow, this.puffRain]) {
       o.frustumCulled = false;
       o.renderOrder = 10;
       o.visible = false;
@@ -289,18 +351,37 @@ export class Precipitation {
   /** Shows rain and snow for a weather state; night dims them. */
   set(w, night = false) {
     this.last = [w, night];
+    const puffy = this.look === 'puffy';
     const [wx, wz] = windVector(w);
-    const nRain = Math.round(this.maxRain * Math.min(1, w.rain || 0));
+    const rain = Math.min(1, w.rain || 0);
+    const nRain = puffy ? 0 : Math.round(this.maxRain * rain);
     this.rain.geometry.setDrawRange(0, nRain * 2);
     this.rain.visible = this.enabled && nRain > 0;
     this.rainU.uVel.value.set(wx * 0.6, -9, wz * 0.6);
     this.rainU.uColor.value.set(night ? '#8f9cb2' : '#c3ccd6');
     this.rainU.uAlpha.value = night ? 0.22 : 0.32;
-    const nSnow = Math.round(this.maxSnow * Math.min(1, w.snow || 0));
+    const nPuff = puffy ? Math.round(this.maxSnow * 0.3 * rain) : 0;
+    this.puffRain.geometry.setDrawRange(0, nPuff);
+    this.puffRain.visible = this.enabled && nPuff > 0;
+    this.puffU.uVel.value.set(wx * 0.4, -6, wz * 0.4);
+    this.puffU.uColor.value.set(night ? '#9fb3d6' : '#d6e8ff');
+    this.puffU.uAlpha.value = night ? 0.45 : 0.7;
+    // Puffy snow: fewer, bigger, softer flakes that drift down slowly.
+    const nSnow = Math.round(this.maxSnow * (puffy ? 0.5 : 1) * Math.min(1, w.snow || 0));
     this.snow.geometry.setDrawRange(0, nSnow);
     this.snow.visible = this.enabled && nSnow > 0;
-    this.snowU.uVel.value.set(wx * 0.8, -1.1, wz * 0.8);
+    const drift = puffy ? 0.5 : 0.8;
+    this.snowU.uVel.value.set(wx * drift, puffy ? -0.7 : -1.1, wz * drift);
+    this.snowU.uSize.value = puffy ? 0.12 : 0.05;
+    this.snowU.uSoft.value = puffy ? 1 : 0;
+    this.snowU.uMaxPx.value = puffy ? 56 : 28;
     this.snowU.uColor.value.set(night ? '#c8d2e6' : '#ffffff');
+  }
+
+  /** 'fine' draws thin streaks and small flakes; 'puffy' draws soft rounded drops and big fluffy flakes. */
+  setLook(look) {
+    this.look = look === 'puffy' ? 'puffy' : 'fine';
+    if (this.last) this.set(...this.last);
   }
 
   /** Off hides falling rain and snow (the reduced-motion option); the ground still shows the weather. */
@@ -310,13 +391,13 @@ export class Precipitation {
   }
 
   update(camera, t, renderer) {
-    if (!this.rain.visible && !this.snow.visible) return;
-    for (const u of [this.rainU, this.snowU]) {
+    if (!this.rain.visible && !this.snow.visible && !this.puffRain.visible) return;
+    for (const u of [this.rainU, this.snowU, this.puffU]) {
       u.uTime.value = t;
       u.uCam.value.copy(camera.position);
     }
     // Pixels per metre at 1 m away, so flakes keep their real size at any distance.
     const h = renderer.getDrawingBufferSize(this.size || (this.size = new THREE.Vector2())).y;
-    this.snowU.uScale.value = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    this.snowU.uScale.value = this.puffU.uScale.value = h / (2 * Math.tan((camera.fov * Math.PI) / 360));
   }
 }

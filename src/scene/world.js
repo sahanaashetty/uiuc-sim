@@ -9,9 +9,10 @@ import { buildTrees } from './trees.js';
 import { buildProps } from './props.js';
 import { buildWater, inChannel, coveredByChannels, outsideChannels } from './water.js';
 import { buildShops } from './shops.js';
+import { buildGrass } from './grass.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
-import { stylizeObject } from './styles.js';
+import { stylizeObject, seasonOf } from './styles.js';
 
 export { GROUND_COLORS } from './ground.js';
 
@@ -61,16 +62,34 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   if (pick.mesh) group.add(pick.mesh);
   stylizeObject(group); // every material follows the render style's lighting (styles.js)
 
-  return {
+  // The swaying grass field (Painterly) is built the first time a style asks for it.
+  let grass = null;
+  const ensureGrass = () => {
+    if (!grass) {
+      grass = buildGrass({ lawn: ground.lawnMask(), groundMap: ground.map, extent: ground.extent, grassTint: ground.grassTint, quality });
+      group.add(grass.mesh);
+      if (weather) grass.setWind(weather);
+    }
+    return grass;
+  };
+  let style = null;
+  let weather = null;
+  // Tree colours follow the season and the weather (wet greens in rain, bare branches under snow).
+  const conditions = { season: seasonOf(new Date()), rain: false, snow: false };
+  const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles;
+
+  const world = {
     group,
     pick,
     obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments] },
-    triangles: buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles,
+    get triangles() {
+      const blobs = style?.foliage === 'blobs' ? treeLayer.blobTriangles : 0;
+      return baseTriangles + blobs + (grass?.mesh.visible ? grass.blades * 2 : 0);
+    },
     timings,
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
-      ground.setNight(night);
       shops.setNight(night);
     },
     setLiveShadow(x, z, r) {
@@ -82,18 +101,54 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       treeLayer.setLook(look);
       water.setLook(look);
     },
-    update(t) {
+    /** A render style from styles.js: textures, foliage, palette tints, the grass field and planters. */
+    setStyle(S) {
+      style = S;
+      world.setLook(S.textures);
+      treeLayer.setFoliage(S.foliage);
+      const p = S.palette || null;
+      buildings.setPalette(p);
+      ground.setPalette(p);
+      props.setPalette(p);
+      props.setPlanters(!!S.planters);
+      treeLayer.setPalette(p, conditions);
+      if (S.grass) {
+        const g = ensureGrass();
+        g.mesh.visible = true;
+        g.setFlowers(p?.flowers || []);
+      } else if (grass) grass.mesh.visible = false;
+    },
+    /** A weather state (weather.js): the wind sways the grass; rain and snow recolour the trees. */
+    setWeather(w) {
+      weather = w;
+      conditions.rain = (w.rain || 0) > 0 || (w.wet || 0) > 0.5;
+      conditions.snow = (w.snowCover || 0) > 0.5;
+      treeLayer.setPalette(style?.palette || null, conditions);
+      if (grass) grass.setWind(w);
+    },
+    /** Multiplier for the ground's baked shadows (sky.js computes it per style, time and weather). */
+    setBakedShade(color) {
+      ground.setShade(color);
+    },
+    /** Re-bakes the ground's shadows when the sun moves (golden hour). */
+    setSun(dir) {
+      ground.setSun(dir);
+    },
+    update(t, camera) {
       treeLayer.update(t);
       water.update(t);
+      if (grass?.mesh.visible && camera) grass.update(camera, t);
     },
     dispose() {
       disposeObject(group);
       ground.dispose();
       water.dispose();
       shops.dispose();
+      grass?.dispose();
       noise.dispose();
     },
   };
+  return world;
 }
 
 /** Frees the GPU memory of an object tree: geometries, materials and their textures. */
