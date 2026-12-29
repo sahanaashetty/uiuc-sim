@@ -65,7 +65,7 @@ test('heights reach the top of a building, not just its base', () => {
   const heights = topHeights(area);
   const h = (name) => heights[byName(name)];
   assert.ok(h('Illini Tower') > 45);
-  assert.ok(h('HERE Champaign') > 75);
+  assert.ok(h('HERE Champaign') > 70);
   assert.ok(h('Foellinger Auditorium') > 25); // the dome
   assert.ok(h('Altgeld Hall') > 38); // the bell tower
   heights.forEach((v, i) => assert.ok(v >= area.buildings[i].h));

@@ -27,11 +27,12 @@ export const GROUND_COLORS = {
   pavers: '#ad7b63',
   water: '#5f8fa6',
   road: '#56595c',
+  roadConcrete: '#a9a69d',
   service: '#696c6f',
   cycle: '#6f7275',
   path: '#cfc8b9',
   steps: '#c4bdae',
-  curb: '#c9c5ba',
+  curb: '#aeaa9e',
 };
 const PAVER_SURFACES = /paving_stones|sett|brick|cobblestone/;
 const MASK = { grass: '#000', pitch: '#000', shrub: '#000', wood: '#000', farmland: '#000', sand: '#000', dirt: '#000', parking: '#f00', paved: '#0f0', pavers: '#00f', water: '#0f0' };
@@ -227,7 +228,8 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     if (l.kind === 'crossing') continue;
     if (l.kind === 'road' || l.kind === 'service') {
       if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
-      strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
+      if (l.kind === 'road' && /concrete/.test(l.surface || '')) strip(layers.concrete[0], pts, l.w, colors.roadConcrete);
+      else strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
       continue;
     }
     const surf = l.surface || '';

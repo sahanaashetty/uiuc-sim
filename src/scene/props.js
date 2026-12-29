@@ -410,25 +410,30 @@ const PROPS = {
   },
 
   signal(ctx, x, z) {
-    // Signal nodes sit in the middle of a junction: put mast-arm poles on two corners.
+    // Signal nodes sit in the middle of a junction: put a mast-arm pole on each corner.
     const road = nearestRoad(ctx.lines, x, z, 10);
     if (!road) return;
     const { solid, circles } = ctx;
-    const { tx, tz, w } = road;
-    const nx = -tz, nz = tx;
-    for (const side of [-1, 1]) {
-      const px = x + side * (nx * (w / 2 + 1.0) + tx * (w / 2 + 1.6));
-      const pz = z + side * (nz * (w / 2 + 1.0) + tz * (w / 2 + 1.6));
-      solid.cylinder(px, 0, pz, 0.13, 0.09, 5.8, 8, COL.pole);
-      const reach = Math.max(2, w / 2 + 0.4);
-      const ex = px - side * nx * reach, ez = pz - side * nz * reach;
-      solid.beam([px, 5.45, pz], [ex, 5.6, ez], 0.06, COL.pole);
-      // Signal head facing traffic that approaches this corner.
-      const yaw = Math.atan2(side * tx, side * tz);
-      solid.box(ex, 4.55, ez, 0.36, 1.0, 0.26, yaw, C('#2b2b29'), true);
-      const [lx, lz] = placer(ex, ez, yaw)(0, 0.14);
-      for (const [hex, y] of [['#c23b2c', 5.24], ['#d9a531', 4.93], ['#3b9e57', 4.62]]) solid.box(lx, y, lz, 0.2, 0.2, 0.02, yaw, C(hex), true);
-      circles.push([px, pz, 0.16]);
+    const cross = nearestRoad(ctx.lines, x, z, 10, road);
+    masts(road, cross?.w ?? road.w);
+    if (cross) masts(cross, road.w); // the other two corners, for the street that crosses it
+
+    function masts({ tx, tz, w }, wAcross) {
+      const nx = -tz, nz = tx;
+      for (const side of [-1, 1]) {
+        const px = x + side * (nx * (w / 2 + 1.0) + tx * (wAcross / 2 + 1.6));
+        const pz = z + side * (nz * (w / 2 + 1.0) + tz * (wAcross / 2 + 1.6));
+        solid.cylinder(px, 0, pz, 0.13, 0.09, 5.8, 8, COL.pole);
+        const reach = Math.max(2, w / 2 + 0.4);
+        const ex = px - side * nx * reach, ez = pz - side * nz * reach;
+        solid.beam([px, 5.45, pz], [ex, 5.6, ez], 0.06, COL.pole);
+        // Signal head facing traffic that approaches this corner.
+        const yaw = Math.atan2(side * tx, side * tz);
+        solid.box(ex, 4.55, ez, 0.36, 1.0, 0.26, yaw, C('#2b2b29'), true);
+        const [lx, lz] = placer(ex, ez, yaw)(0, 0.14);
+        for (const [hex, y] of [['#c23b2c', 5.24], ['#d9a531', 4.93], ['#3b9e57', 4.62]]) solid.box(lx, y, lz, 0.2, 0.2, 0.02, yaw, C(hex), true);
+        circles.push([px, pz, 0.16]);
+      }
     }
   },
 
@@ -648,7 +653,7 @@ const PROPS = {
 };
 
 /** Nearest road segment to (x, z) within maxD: unit direction and width. */
-function nearestRoad(lines, x, z, maxD) {
+function nearestRoad(lines, x, z, maxD, across = null) {
   let best = null;
   for (const l of lines) {
     if (l.kind !== 'road') continue;
@@ -656,7 +661,7 @@ function nearestRoad(lines, x, z, maxD) {
     for (let i = 0; i + 3 < f.length; i += 2) {
       const ax = f[i], az = f[i + 1], dx = f[i + 2] - ax, dz = f[i + 3] - az;
       const len2 = dx * dx + dz * dz;
-      if (len2 < 1e-6) continue;
+      if (len2 < 1e-6 || (across && Math.abs(dx * across.tz - dz * across.tx) < 0.5 * Math.sqrt(len2))) continue;
       const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
       const d = Math.hypot(x - ax - t * dx, z - az - t * dz);
       if (d < maxD && (!best || d < best.d)) {
