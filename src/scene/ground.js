@@ -256,8 +256,6 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   return {
     group,
     frame: G,
-    map,
-    grassTint: uniforms.uTintGrass,
     /** Multiplier for baked shadows (a THREE.Color from sky.js): grey in Realistic, tinted in the painted styles. */
     setShade(color) {
       uniforms.uShadeCol.value.copy(color);

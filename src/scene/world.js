@@ -67,8 +67,8 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   let grass = null;
   const ensureGrass = () => {
     if (!grass) {
-      grass = buildGrass({ lawn: ground.lawnMask(), groundMap: ground.map, frame: ground.frame, grassTint: ground.grassTint, quality });
-      group.add(grass.mesh);
+      grass = buildGrass({ lawn: ground.lawnMask(), frame: ground.frame, quality });
+      group.add(grass.group);
       if (weather) grass.setWind(weather);
     }
     return grass;
@@ -84,7 +84,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
     pick,
     obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments, ...shops.segments] },
     get triangles() {
-      return baseTriangles + treeLayer.foliageTriangles + (grass?.mesh.visible ? grass.blades * 2 : 0);
+      return baseTriangles + treeLayer.foliageTriangles + (grass?.group.visible ? grass.blades : 0);
     },
     timings,
     /** 'spring', 'summer' or 'fall': the painted styles' trees change colour. */
@@ -121,9 +121,9 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       treeLayer.setPalette(p, conditions);
       if (S.grass) {
         const g = ensureGrass();
-        g.mesh.visible = true;
+        g.group.visible = true;
         g.setFlowers(p?.flowers || []);
-      } else if (grass) grass.mesh.visible = false;
+      } else if (grass) grass.group.visible = false;
     },
     /** A weather state (weather.js): the wind sways the grass; rain and snow recolour the trees. */
     setWeather(w) {
@@ -145,7 +145,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       treeLayer.update(t, camera);
       water.update(t);
       if (camera) ground.update(camera);
-      if (grass?.mesh.visible && camera) grass.update(camera, t);
+      if (grass?.group.visible && camera) grass.update(camera, t);
     },
     dispose() {
       disposeObject(group);
