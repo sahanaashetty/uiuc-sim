@@ -99,6 +99,7 @@ function showArea(area, spawn) {
   scene.add(world.group);
   world.setWeather(state.weather);
   world.setStyle(STYLES[state.style]);
+  world.setStill(player.reducedMotion);
 
   state.area = area;
   state.world = world;
@@ -453,6 +454,7 @@ const setReduced = () => {
   player.reducedMotion = reduced.checked;
   document.body.classList.toggle('still', reduced.checked);
   precip.setEnabled(!reduced.checked);
+  state.world?.setStill(reduced.checked);
 };
 setReduced();
 reduced.addEventListener('change', () => {
@@ -600,6 +602,9 @@ document.addEventListener('visibilitychange', () => {
 function applyPaint() {
   const on = state.style === 'painterly';
   setPaintUniforms({ on, look: env.look, sunDir: env.sunDir, overcast: overcastOf(state.weather), season: state.season });
+  // Light shafts: strong at golden hour, faint in the morning, none under cloud or from the moon.
+  const shafts = on && !state.night ? (state.time === 'golden' ? 1.25 : 0.4) * (1 - overcastOf(state.weather)) : 0;
+  post.setShafts(env.sunDir, env.look.sun, shafts);
   state.world?.setSeason(on ? state.season : seasonOf(new Date()));
 }
 
@@ -684,7 +689,7 @@ renderer.setAnimationLoop((now) => {
   precip.update(camera, t, renderer);
   if (!player.reducedMotion) paintUniforms.uCloudOff.value.set(t * 0.0009, t * 0.0004); // cloud shadows drift
   if (state.world) {
-    state.world.update(player.reducedMotion ? 0 : t, camera);
+    state.world.update(player.reducedMotion ? 0 : t, camera, renderer.domElement.height);
     const live = env.shadowArea;
     state.world.setLiveShadow(live.x, live.z, live.r);
   }

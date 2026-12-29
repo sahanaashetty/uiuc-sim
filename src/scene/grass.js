@@ -188,6 +188,7 @@ export function buildGrass({ lawn, frame, quality = 'high' }) {
 
   return {
     group,
+    lawn: { texture: lawnTex, frame: uniforms.uFrame.value }, // where grass grows, for the fireflies (drift.js)
     /** Blades drawn in the last frame. */
     get blades() {
       return blades;

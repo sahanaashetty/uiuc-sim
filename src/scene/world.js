@@ -10,6 +10,7 @@ import { buildProps } from './props.js';
 import { buildWater, inChannel, coveredByChannels, outsideChannels } from './water.js';
 import { buildShops, buildSigns } from './shops.js';
 import { buildGrass } from './grass.js';
+import { buildDrift } from './drift.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
 import { setLamps } from './painterly.js';
@@ -67,10 +68,12 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
 
   // The swaying grass field (Painterly) is built the first time a style asks for it.
   let grass = null;
+  let drift = null; // leaves, petals and fireflies: Painterly too
   const ensureGrass = () => {
     if (!grass) {
       grass = buildGrass({ lawn: ground.lawnMask(), frame: ground.frame, quality });
-      group.add(grass.group);
+      drift = buildDrift({ trees, lawn: grass.lawn, quality });
+      group.add(grass.group, drift.group);
       if (weather) grass.setWind(weather);
     }
     return grass;
@@ -79,6 +82,8 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   let weather = null;
   // Tree colours follow the season and the weather (wet greens in rain, bare branches under snow).
   const conditions = { season: seasonOf(new Date()), rain: false, snow: false };
+  let night = false, still = false;
+  const setDrift = () => drift?.setConditions({ ...weather, ...conditions, night, still });
   const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles + signs.triangles;
 
   const world = {
@@ -94,8 +99,16 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       if (conditions.season === season) return;
       conditions.season = season;
       treeLayer.setPalette(style?.palette || null, conditions);
+      setDrift();
     },
-    setNight(night) {
+    /** Reduced motion: nothing drifts through the air. */
+    setStill(on) {
+      still = on;
+      setDrift();
+    },
+    setNight(on) {
+      night = on;
+      setDrift();
       buildings.setNight(night);
       props.setNight(night);
       shops.setNight(night);
@@ -125,7 +138,9 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
         const g = ensureGrass();
         g.group.visible = true;
         g.setFlowers(p?.flowers || []);
-      } else if (grass) grass.group.visible = false;
+        drift.group.visible = true;
+        setDrift();
+      } else if (grass) grass.group.visible = drift.group.visible = false;
     },
     /** A weather state (weather.js): the wind sways the grass; rain and snow recolour the trees. */
     setWeather(w) {
@@ -134,6 +149,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       conditions.snow = (w.snowCover || 0) > 0.5;
       treeLayer.setPalette(style?.palette || null, conditions);
       if (grass) grass.setWind(w);
+      setDrift();
     },
     /** Multiplier for the ground's baked shadows (sky.js computes it per style, time and weather). */
     setBakedShade(color) {
@@ -143,11 +159,12 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
     setSun(dir) {
       ground.setSun(dir);
     },
-    update(t, camera) {
+    update(t, camera, pixelHeight = 900) {
       treeLayer.update(t, camera);
       water.update(t);
       if (camera) ground.update(camera);
       if (grass?.group.visible && camera) grass.update(camera, t);
+      if (drift?.group.visible && camera) drift.update(camera, t, pixelHeight);
     },
     dispose() {
       disposeObject(group);
@@ -156,6 +173,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       shops.dispose();
       signs.dispose();
       grass?.dispose();
+      drift?.dispose();
       noise.dispose();
     },
   };
