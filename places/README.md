@@ -167,10 +167,10 @@ A building's height comes from the first of these that exists: the place file, O
 
 ## What's approximate or made up
 
-- **Heights are from 2020**, the year of the LiDAR survey. Anything built since uses its floor count or a typical height, and some landmark heights are estimates from photos and published figures.
-- **Buildings nobody researched look generic.** Their style comes from map tags and a stable random choice. West of Fourth Street that is most of Campustown away from Green Street, and the Ikenberry halls other than Hopkins, Snyder, Scott and Weston. Memorial Stadium is a simple terraced shape.
+- **Heights are from 2020**, the year of the LiDAR survey. Newer buildings use published figures or heights measured from 2026 aerial photos where we found them, and otherwise their floor count or a typical height. Some landmark heights are estimates from photos and published figures.
+- **Buildings nobody researched look generic.** Their style comes from map tags and a stable random choice. West of Fourth Street that is most of Campustown away from Green Street, and the Ikenberry halls other than Hopkins, Snyder, Scott, Weston, Van Doren and Nugent. Memorial Stadium is a simple terraced shape.
 - **Researched buildings are simplified.** One bay pattern repeats around the whole building unless a side is described separately. Carvings and inscriptions are plain panels.
-- **Green Street is partly invented** to fill gaps in OSM: unnamed storefronts, meters, planters, news boxes, banners, some trees, the bus shelters at Fourth and Sixth, the rooms behind the shop windows and the shelters' route map. It has one width from First to Wright, because OSM maps its lanes but not its curbs. Most sign colors are generic, and the Red Lion's lion is not its real logo.
+- **Green Street is partly invented** to fill gaps in OSM: unnamed storefronts, meters, planters, news boxes, banners, some trees, the bus shelters at Fourth and Sixth, the traffic signals at Sixth and Wright, the rooms behind the shop windows and the shelters' route map. It has one width from First to Wright, because OSM maps its lanes but not its curbs. Most sign colors are generic, and the Red Lion's lion is not its real logo.
 - **The ground is flat**, so the four steps up and down in the Ikenberry passages are left out.
 - **Creek terraces are approximate**, and the walkways and steps down to the water are left out.
 
@@ -179,7 +179,7 @@ A building's height comes from the first of these that exists: the place file, O
 Used as reference only. The app ships no photos.
 
 - **Most buildings:** Wikipedia, Wikidata and photos on Wikimedia Commons
-- **Heights:** the 2020 LiDAR survey of the Illinois Height Modernization Program (ILHMP), Illinois State Geological Survey, Prairie Research Institute
+- **Heights:** the 2020 LiDAR survey of the Illinois Height Modernization Program (ILHMP), Illinois State Geological Survey, Prairie Research Institute. For newer buildings, the City of Champaign's [2026 aerial photos](https://gisportal.champaignil.gov/is/rest/services/Aerial_Imagery/COC2026_CCGISC_3IN/ImageServer) and [SkyscraperPage](https://skyscraperpage.com/b170303)
 - **Ikenberry halls:** University Housing's floor plans and photos of [Hopkins](https://housing.illinois.edu/living-communities/halls/hopkins), [Snyder](https://housing.illinois.edu/living-communities/halls/snyder), [Scott](https://housing.illinois.edu/living-communities/halls/scott) and [Weston](https://housing.illinois.edu/living-communities/halls/weston)
 - **ARC:** [Campus Recreation](https://www.campusrec.illinois.edu/facilities/arc) and [Metal Architecture](https://www.metalarchitecture.com/articles/illuminating-recreation/)
 - **The Tower at Third:** [SKYDB](https://www.skydb.net/building/798633427/the-tower-on-third-champaign) and photos

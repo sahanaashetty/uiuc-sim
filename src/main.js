@@ -26,7 +26,8 @@ const canvas = $('scene');
 // Phones get smaller textures and shadow maps, fewer leaf cards and no MSAA.
 const quality = isTouch ? 'low' : 'high';
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: !isTouch, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : 2));
+const sharpness = (most) => renderer.setPixelRatio(Math.min(window.devicePixelRatio, isTouch ? 1.5 : most));
+sharpness(2);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.NeutralToneMapping; // per style; see applyStyle and styles.js
 renderer.info.autoReset = false; // the stylized looks render twice a frame; count both
@@ -638,6 +639,8 @@ function applyStyle(id) {
   const S = STYLES[id];
   setStyleUniforms(S);
   renderer.toneMapping = toneMappingFor(S); // materials recompile for a new tone mapping on their next draw
+  sharpness(id === 'painterly' ? 1.75 : 2); // its soft edges don't need every pixel of a Retina screen
+  post.setSize();
   if (S.post) post.configure(S.post);
   env.sun.shadow.radius = S.shadowRadius;
   precip.setLook(S.precip);

@@ -31,9 +31,9 @@ On a phone, walk with the left stick, drag anywhere else to look, and tap the sm
 
 ## What's in it
 
-- **The campus:** the Main Quad, the Engineering campus, Green Street, the Armory, the ARC gym and the Ikenberry residence halls. About 60 buildings are drawn from photos of the real ones.
+- **The campus:** the Main Quad, the Engineering campus, Green Street, the Armory, the ARC gym and the Ikenberry residence halls. About 65 buildings are drawn from photos of the real ones.
 - **Passages:** where a path goes through a building, so can you.
-- **Three looks:** Realistic, Painterly (a hand-painted fall day, or summer or spring if you prefer) and Life-sim (a cheerful dollhouse).
+- **Three looks:** Realistic, Painterly (a hand-painted fall day with drifting leaves; pick spring for petals, or a summer night for fireflies) and Life-sim (a cheerful dollhouse).
 - **Weather:** rain, storms, snow and fog, or whatever it's doing there right now.
 
 Not everything is exact: you can't go inside buildings, the ground is flat, and [some details are made up](places/README.md#whats-approximate-or-made-up) where the map has gaps.
