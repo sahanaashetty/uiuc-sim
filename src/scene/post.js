@@ -42,6 +42,7 @@ uniform vec4 uGlow;      // the two blurred copies it is made of (mip levels), t
 uniform float uRim;      // warm rim on edges against the sky
 uniform vec3 uRimColor;
 uniform float uAO;       // crease darkening
+uniform vec2 uAOReach;   // how far apart in depth two surfaces can be and still make a crease (m), and 1 to fade up to that
 uniform float uCavity;   // ridge highlights and fine crease lines
 uniform float uProjScale; // pixels per metre at 1 m depth
 uniform mat4 uProjInv;
@@ -110,8 +111,9 @@ void main() {
         float ang = float(i) * 0.7854;
         vec2 dv = vec2(cos(ang), sin(ang)) * r * uTexel;
         float p1 = invZ(vUv + dv), p2 = invZ(vUv - dv);
-        if (p1 > 0.0 && p2 > 0.0 && abs(1.0 / p1 - z) < 3.0 && abs(1.0 / p2 - z) < 3.0) {
-          occ += clamp(((p1 + p2) * 0.5 - iz) * z * 5.0, 0.0, 1.0);
+        if (p1 > 0.0 && p2 > 0.0 && abs(1.0 / p1 - z) < uAOReach.x && abs(1.0 / p2 - z) < uAOReach.x) {
+          float gap = max(abs(1.0 / p1 - z), abs(1.0 / p2 - z)) / uAOReach.x;
+          occ += clamp(((p1 + p2) * 0.5 - iz) * z * 5.0, 0.0, 1.0) * (1.0 - uAOReach.y * smoothstep(0.4, 1.0, gap));
         }
       }
       col *= 1.0 - uAO * 0.5 * occ * 0.25;
@@ -179,6 +181,7 @@ export class PostPass {
       uRim: { value: 0 },
       uRimColor: { value: new THREE.Vector3(1, 0.8, 0.5) },
       uAO: { value: 0 },
+      uAOReach: { value: new THREE.Vector2(3, 0) },
       uCavity: { value: 0 },
       uProjScale: { value: 500 },
       uProjInv: { value: new THREE.Matrix4() },
@@ -213,6 +216,7 @@ export class PostPass {
     u.uRim.value = p.rim || 0;
     if (p.rimColor) u.uRimColor.value.set(...p.rimColor);
     u.uAO.value = p.ao || 0;
+    u.uAOReach.value.set(p.aoReach || 3, p.aoReach ? 1 : 0);
     u.uCavity.value = p.cavity || 0;
     this.tiltMax = p.tilt;
   }

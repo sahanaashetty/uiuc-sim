@@ -90,7 +90,7 @@ export const STYLES = {
       rim: 0.9, rimColor: [1, 0.8, 0.5],
       saturation: 1.06, contrast: 1.04, gain: [1, 1, 1], vignette: 0.14, tilt: 0,
       bloom: 0.4, bloomFrom: 0.72, glow: [3, 5, 0.6, 3], // a tighter glow, capped so the sun's disc can't flood it
-      ao: 0.7, cavity: 0.55, lift: 0,
+      ao: 0.7, aoReach: 1.2, cavity: 0.55, lift: 0, // a short reach: a column casts no second outline on the ceiling behind it
     },
     palette: PAINTERLY,
   },
