@@ -6,12 +6,12 @@
 // overlapping flat layers never flicker.
 
 import * as THREE from 'three';
-import { outsideCircles, roadJunctions } from '../osm/streets.js';
+import { BIKE_LANE_W, roadJunctions } from '../osm/streets.js';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms, tintFor } from './styles.js';
 import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
 import { paintUniforms, PAINT_GLSL, LAWN_GLSL } from './painterly.js';
-import { areaBounds } from '../osm/process.js';
+import { areaBounds, PROP_KINDS } from '../osm/process.js';
 
 export const GROUND_COLORS = {
   base: '#97a37b',
@@ -214,18 +214,17 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   const yellow = C('#e0b43c');
   const white = C('#eeeeea');
 
-  const junctions = roadJunctions(area.lines); // lane paint stops short of them
+  const signal = PROP_KINDS.indexOf('signal');
+  const { walks, roads } = planPaint(area.lines, (area.props || []).filter((p) => p[2] === signal));
+  for (const w of walks) paintCrossing(layers.paint[0], w, white);
+  for (const r of roads) laneLines(layers.paint[0], r, yellow, white);
+  for (const w of walks) curbRamps(layers.paint[0], w.ramps, colors.path, C('#8d4336'));
   for (const l of area.lines) {
     const pts = toPairs(l.pts);
-    if (l.kind === 'crossing') {
-      paintCrossing(layers.paint[0], pts, l.style, white);
-      if (l.ramps) curbRamps(layers.paint[0], l.ramps, colors.path, C('#8d4336'));
-      continue;
-    }
+    if (l.kind === 'crossing') continue;
     if (l.kind === 'road' || l.kind === 'service') {
       if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
       strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
-      if (l.kind === 'road') for (const run of outsideCircles(pts, junctions)) laneLines(layers.paint[0], run, l, yellow, white);
       continue;
     }
     const surf = l.surface || '';
@@ -370,6 +369,214 @@ function crossLines(gb, pts, w, every, color) {
   }
 }
 
+// ---------- road paint ----------
+
+const WALK = 3; // a crosswalk's width, m
+const CLEAR = 1.2, STOP = 0.6; // bare road between a crosswalk and other paint; a stop bar's width
+const TAPER = 10; // m over which the centre line swings aside for a turn lane
+
+/** A road's line measured along itself: at(s, o) is [x, z, ux, uz] s m along it and o m to its right. */
+function measured(l) {
+  const pts = toPairs(l.pts);
+  const d = [0];
+  for (let i = 1; i < pts.length; i++) d.push(d[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const len = d[d.length - 1];
+  const at = (s, o = 0) => {
+    let i = 1;
+    while (i < pts.length - 1 && d[i] <= s) i++;
+    const [ax, az] = pts[i - 1], m = d[i] - d[i - 1] || 1;
+    const ux = (pts[i][0] - ax) / m, uz = (pts[i][1] - az) / m, t = s - d[i - 1];
+    return [ax + ux * t - uz * o, az + uz * t + ux * o, ux, uz];
+  };
+  return {
+    l, pts, d, len, at,
+    /** The line from s0 to s1. */
+    stretch: (s0, s1) => [at(s0), ...pts.filter((_, i) => d[i] > s0 + 0.01 && d[i] < s1 - 0.01), at(s1)],
+    /** Its nearest point to (x, z): { s, gap }. */
+    nearest(x, z) {
+      let best = { s: 0, gap: Infinity };
+      for (let i = 1; i < pts.length; i++) {
+        const [ax, az] = pts[i - 1], m = d[i] - d[i - 1];
+        if (m < 1e-3) continue;
+        const ux = (pts[i][0] - ax) / m, uz = (pts[i][1] - az) / m;
+        const t = Math.max(0, Math.min(m, (x - ax) * ux + (z - az) * uz));
+        const gap = Math.hypot(ax + ux * t - x, az + uz * t - z);
+        if (gap < best.gap) best = { s: d[i - 1] + t, gap };
+      }
+      return best;
+    },
+  };
+}
+
+/**
+ * The stretches of a -> b on the surface of `roads` (those it crosses, not ones it runs along), as
+ * [{ a, b, over }]: `over` says where each road is crossed, s m along it, moving `lean` m further along
+ * it with each metre to its right, and `half` m of it to either side under a crosswalk.
+ */
+function onSurface(a, b, roads) {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (len < 0.5) return [];
+  const cx = (b[0] - a[0]) / len, cz = (b[1] - a[1]) / len;
+  const hits = [];
+  for (const road of roads)
+    for (let i = 1; i < road.pts.length; i++) {
+      const [px, pz] = road.pts[i - 1], m = road.d[i] - road.d[i - 1];
+      if (m < 1e-3) continue;
+      const ux = (road.pts[i][0] - px) / m, uz = (road.pts[i][1] - pz) / m;
+      const across = cz * ux - cx * uz, along = cx * ux + cz * uz;
+      if (Math.abs(across) < 0.5) continue;
+      const s = (a[0] - px) * ux + (a[1] - pz) * uz, mid = -((a[1] - pz) * ux - (a[0] - px) * uz) / across;
+      const h = road.l.w / 2 / Math.abs(across);
+      const t0 = Math.max(0, mid - h), t1 = Math.min(len, mid + h), where = s + ((t0 + t1) / 2) * along;
+      if (t1 - t0 < 0.3 || where < -1 || where > m + 1) continue;
+      hits.push({ t0, t1, over: [{ road, s: road.d[i - 1] + s + mid * along, lean: along / across, half: WALK / 2 / Math.abs(across) }] });
+    }
+  const out = [];
+  for (const h of hits.sort((p, q) => p.t0 - q.t0)) {
+    const last = out[out.length - 1];
+    if (last && h.t0 < last.t1 + 4) { // one crosswalk, over a median too
+      last.t1 = Math.max(last.t1, h.t1);
+      const [o] = h.over, k = last.over.findIndex((p) => p.road === o.road && Math.abs(p.s - o.s) < 2);
+      if (k < 0) last.over.push(o);
+      else if (Math.abs(o.lean) < Math.abs(last.over[k].lean)) last.over[k] = o; // at a bend, the squarer
+    } else out.push(h);
+  }
+  return out.map(({ t0, t1, over }) => ({ a: [a[0] + cx * t0, a[1] + cz * t0], b: [a[0] + cx * t1, a[1] + cz * t1], over }));
+}
+
+/**
+ * Crossings as they are painted: pulled straight where they nearly are, and with the two halves of a
+ * diagonal, which OSM may map from each corner to the middle, joined into one from corner to corner.
+ */
+function joinHalves(crossings) {
+  const out = [];
+  for (const { pts, ...rest } of crossings) {
+    const c = { ...rest, pts: toPairs(pts) };
+    const first = c.pts[0], last = c.pts[c.pts.length - 1];
+    const chord = measured({ pts: [...first, ...last] });
+    if (chord.len > 3 && c.pts.every(([x, z]) => chord.nearest(x, z).gap < 1.2)) c.pts = [first, last];
+    const twin = c.pts.length === 2 && out.find((o) => {
+      if (o.pts.length !== 2) return false;
+      const [[ax, az], [bx, bz]] = o.pts, [[px, pz], [qx, qz]] = c.pts;
+      const lo = Math.hypot(bx - ax, bz - az), lc = Math.hypot(qx - px, qz - pz);
+      const off = (x, z) => Math.abs((x - ax) * (bz - az) - (z - az) * (bx - ax)) / lo;
+      const mid = Math.hypot((ax + bx - px - qx) / 2, (az + bz - pz - qz) / 2);
+      return Math.abs((bx - ax) * (qz - pz) - (bz - az) * (qx - px)) < 0.3 * lo * lc && off((px + qx) / 2, (pz + qz) / 2) < 1 && mid < Math.min(lo, lc) / 2;
+    });
+    if (!twin) {
+      out.push(c);
+      continue;
+    }
+    const ends = [...twin.pts, ...c.pts];
+    let best = 0;
+    for (const p of ends) for (const q of ends) {
+      const far = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (far > best) [best, twin.pts] = [far, [p, q]];
+    }
+  }
+  return out;
+}
+
+/**
+ * Plans the paint on a map's roads: { walks, roads }. Crosswalks (`walks`: [{ a, b, style, ramps }]) are
+ * cut to the road, with a ramp where one meets a curb. Lane paint keeps clear of junctions and of the
+ * crosswalks round them: runs(o) is the stretches [s0, s1] of a road to paint o m right of its line.
+ * A junction has signals if one of `signals` ([x, z]) stands by it or people cross it diagonally, which
+ * takes an all-red phase. There each approach gets a stop bar (`stops`), and the odd lane of a 3-lane
+ * road is for turning left (`turn`), as OSM's turn:lanes have it at every such junction on this map.
+ */
+export function planPaint(lines, signals = []) {
+  const roads = lines.filter((l) => l.kind === 'road').map(measured);
+  const paved = [...roads, ...lines.filter((l) => l.kind === 'service').map(measured)];
+  const walks = [];
+  for (const { pts, style, ramps = [] } of joinHalves(lines.filter((l) => l.kind === 'crossing'))) {
+    const parts = pts.slice(1).flatMap((b, i) => onSurface(pts[i], b, paved));
+    // Over a path rather than a road: painted as mapped.
+    if (!parts.length) pts.slice(1).forEach((b, i) => walks.push({ a: pts[i], b, style, ramps: i ? [] : ramps, over: [] }));
+    for (const { a, b, over } of parts) {
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
+      const curb = (x, z) => over.some((o) => o.road.l.kind === 'road') && !roads.some((r) => r.nearest(x, z).gap < r.l.w / 2);
+      const up = curb(a[0] - ux * 0.5, a[1] - uz * 0.5), down = curb(b[0] + ux * 0.5, b[1] + uz * 0.5);
+      // Its two edge lines, each from curb to curb on its own: at a slant they don't start level.
+      const edges = [WALK / 2, -WALK / 2].flatMap((o) => {
+        const [p, q] = [[a, up ? -3 : 0], [b, down ? 3 : 0]].map(([v, by]) => [v[0] - uz * o + ux * by, v[1] + ux * o + uz * by]);
+        return onSurface(p, q, up || down ? roads : paved).map((c) => [c.a, c.b]);
+      });
+      walks.push({ a, b, style, over, edges, ramps: [...(up ? [...a, -ux, -uz] : []), ...(down ? [...b, ux, uz] : [])] });
+    }
+  }
+  const junctions = roadJunctions(lines).map(([x, z, r]) => {
+    const diagonals = walks.filter(({ a, b, over }) => over.some((o) => Math.abs(o.lean) > 0.5) && measured({ pts: [...a, ...b] }).nearest(x, z).gap < 2);
+    const scramble = diagonals.length > 1;
+    if (scramble) {
+      // The diagonals' lines end at the crosswalks round them.
+      const round = walks.filter((w) => !diagonals.includes(w) && Math.hypot((w.a[0] + w.b[0]) / 2 - x, (w.a[1] + w.b[1]) / 2 - z) < r + 9);
+      const strips = round.map((w) => measured({ pts: [...w.a, ...w.b], w: WALK + 0.3 }));
+      for (const { edges } of diagonals)
+        for (const e of edges)
+          for (const hit of onSurface(...e, strips)) {
+            const [p, q] = e, near = (v, at) => Math.hypot(v[0] - at[0], v[1] - at[1]);
+            if (near(hit.a, p) < near(hit.b, q)) e[0] = hit.b;
+            else e[1] = hit.a;
+          }
+    }
+    return { x, z, r, style: scramble ? diagonals[0].style : null, signal: scramble || signals.some((p) => Math.hypot(p[0] - x, p[1] - z) < 18) };
+  });
+
+  for (const r of roads) {
+    const { l, len } = r;
+    const breaks = [];
+    r.stops = [];
+    const legs = junctions.flatMap((j) => {
+      const { s, gap } = r.nearest(j.x, j.z);
+      return gap < 2.5 ? [-1, 1].map((dir) => ({ j, s, dir, reach: 0 })) : [];
+    });
+    for (const w of walks)
+      for (const o of w.over) {
+        if (o.road !== r) continue;
+        const far = (g) => (o.s - g.s) * g.dir;
+        const leg = legs.filter((g) => far(g) > 2 && far(g) < g.j.r + 9).sort((p, q) => far(p) - far(q))[0];
+        if (!leg) {
+          if (!legs.some((g) => Math.abs(o.s - g.s) <= 2)) breaks.push((x) => [o.s + o.lean * x - o.half - CLEAR, o.s + o.lean * x + o.half + CLEAR]);
+          continue;
+        }
+        if (far(leg) > leg.reach) Object.assign(leg, { reach: far(leg), walk: o });
+        w.style = leg.j.style || w.style; // a scramble is marked alike all round
+      }
+    for (const g of legs) {
+      const { j, s, dir, walk } = g;
+      const bar = j.signal && !(l.oneway && dir > 0) && (dir > 0 ? len - s : s) > j.r + 5;
+      // How far from the middle of the junction it is clear of it, and of its crosswalk.
+      const edge = (o) => Math.max(j.r, walk ? (walk.s + walk.lean * o - s) * dir + walk.half + CLEAR : 0);
+      breaks.push((o) => [s, s + dir * (edge(o) + (bar ? STOP : 0))].sort((p, q) => p - q));
+      if (!bar) continue;
+      r.stops.push({ s, dir, edge });
+      if (l.lanes === 3 && !l.oneway) r.turn = r.turn ? null : dir;
+    }
+    r.met = legs.length > 0; // by another road
+    r.runs = (o) => {
+      let out = [[0, len]];
+      for (const b of breaks) {
+        const [x0, x1] = b(o);
+        out = out.flatMap(([s0, s1]) => [[s0, Math.min(s1, x0)], [Math.max(s0, x1), s1]]).filter(([s0, s1]) => s1 - s0 > 1);
+      }
+      return out;
+    };
+  }
+  // A turn lane that OSM splits in two near the junction runs on through both ways.
+  const ends = (r) => [r.pts[0], r.pts[r.pts.length - 1]];
+  for (const r of roads.filter((q) => q.turn && q.len < 45)) {
+    const tail = ends(r)[r.turn < 0 ? 0 : 1];
+    const meets = (p) => Math.hypot(p[0] - tail[0], p[1] - tail[1]) < 0.5;
+    const next = roads.find((q) => q !== r && !q.met && q.l.lanes === 3 && !q.l.oneway && ends(q).some(meets));
+    if (!next) continue;
+    next.turn = meets(next.pts[0]) ? 1 : -1;
+    r.runsOn = true;
+  }
+  return { walks, roads };
+}
+
 /** Curb ramps where crosswalks meet the sidewalk: a sloped slab with a brick-red tactile plate. */
 function curbRamps(gb, ramps, slab, plate) {
   for (let i = 0; i + 3 < ramps.length; i += 4) {
@@ -382,93 +589,133 @@ function curbRamps(gb, ramps, slab, plate) {
   }
 }
 
-/** A bicycle painted on the road at (x, z), upright to a rider heading along u. `sharrow` adds the chevrons. */
-function bikeSymbol(gb, x, z, ux, uz, white, sharrow) {
-  const nx = -uz, nz = ux; // to the rider's right
-  const P = (r, f) => [x + nx * r + ux * f, 0, z + nz * r + uz * f];
-  const bar = (r0, f0, r1, f1, w = 0.09) => {
-    const len = Math.hypot(r1 - r0, f1 - f0) || 1;
-    const pr = (-(f1 - f0) / len) * (w / 2), pf = ((r1 - r0) / len) * (w / 2);
-    gb.quad(P(r0 + pr, f0 + pf), P(r1 + pr, f1 + pf), P(r1 - pr, f1 - pf), P(r0 - pr, f0 - pf), white, UP);
+/** A brush for symbols on the road at (x, z), upright to a rider heading along u: bars and triangles in metres [right, forward]. */
+function symbolBrush(gb, x, z, ux, uz, white) {
+  const P = (r, f) => [x - uz * r + ux * f, 0, z + ux * r + uz * f];
+  return {
+    P,
+    bar(r0, f0, r1, f1, w = 0.09) {
+      const len = Math.hypot(r1 - r0, f1 - f0) || 1;
+      const pr = (-(f1 - f0) / len) * (w / 2), pf = ((r1 - r0) / len) * (w / 2);
+      gb.quad(P(r0 + pr, f0 + pf), P(r1 + pr, f1 + pf), P(r1 - pr, f1 - pf), P(r0 - pr, f0 - pf), white, UP);
+    },
+    tri: (a, b, c) => gb.tri(P(...a), P(...b), P(...c), white, UP),
   };
+}
+
+/** A bicycle painted on the road. `sharrow` adds the chevrons of a shared lane, instead of an arrow. */
+function bikeSymbol(gb, x, z, ux, uz, white, sharrow) {
+  const { P, bar, tri } = symbolBrush(gb, x, z, ux, uz, white);
+  const rim = (c, a, k) => P(c + Math.cos(a) * 0.24 * k, Math.sin(a) * 0.42 * k);
   for (const c of [-0.34, 0.34])
-    for (let k = 0; k < 10; k++) {
-      const a = (k / 10) * Math.PI * 2, b = ((k + 1) / 10) * Math.PI * 2;
-      bar(c + Math.cos(a) * 0.24, Math.sin(a) * 0.42, c + Math.cos(b) * 0.24, Math.sin(b) * 0.42, 0.07);
+    for (let k = 0; k < 14; k++) {
+      const a = (k / 14) * Math.PI * 2, b = ((k + 1) / 14) * Math.PI * 2;
+      gb.quad(rim(c, a, 1), rim(c, b, 1), rim(c, b, 0.74), rim(c, a, 0.74), white, UP);
     }
   // Frame, seat and handlebars (stretched along the road, as painted symbols are).
   for (const seg of [[-0.34, 0, -0.14, 0.75], [-0.14, 0.75, 0.24, 0.75], [0.24, 0.75, 0.0, 0.05], [0, 0.05, -0.14, 0.75], [-0.34, 0, 0, 0.05], [0.34, 0, 0.22, 1.0], [0.22, 1.0, 0.36, 1.05], [-0.24, 0.92, -0.04, 0.92]]) bar(...seg);
-  const tips = sharrow ? [1.75, 2.25] : [2.6];
-  for (const f of tips) {
+  if (!sharrow) {
+    bar(0, 1.5, 0, 2.3, 0.14);
+    tri([-0.3, 2.1], [0.3, 2.1], [0, 2.9]);
+    return;
+  }
+  for (const f of [1.75, 2.25]) {
     bar(-0.42, f - 0.55, 0.02, f, 0.14);
     bar(0.42, f - 0.55, -0.02, f, 0.14);
   }
-  if (!sharrow) bar(0, 1.55, 0, 2.55, 0.12);
+}
+
+/** A left-turn arrow: a stem that bends into a broad head. */
+function turnArrow(gb, x, z, ux, uz, white) {
+  const { bar, tri } = symbolBrush(gb, x, z, ux, uz, white);
+  bar(0.35, 0, 0.35, 1.75, 0.16);
+  bar(0.35, 1.7, 0.1, 2.15, 0.16);
+  bar(0.14, 2.1, -0.3, 2.2, 0.16);
+  tri([-0.25, 1.6], [-0.25, 2.8], [-0.95, 2.2]);
 }
 
 /** Bike lanes: a solid line between them and the cars, with a symbol and arrow every 45 m. */
-function bikeMarks(gb, pts, l, white) {
-  const line = l.w / 2 - 1.6;
+function bikeMarks(gb, r, white) {
+  const { l } = r;
   [-1, 1].forEach((side, k) => {
     const kind = l.bike[k];
     if (!kind) return;
     // Right of the way's direction is +offset; the left lane is ridden the other way (unless one-way).
-    if (kind === 1) offsetLine(gb, pts, side * line, 0.14, white);
-    const at = side * (kind === 1 ? l.w / 2 - 0.8 : l.w / 4 + 0.2);
-    const back = side < 0 && !l.oneway;
-    let s = 0, next = 9;
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
-      const len = Math.hypot(bx - ax, bz - az);
-      if (len < 1e-3) continue;
-      const ux = (bx - ax) / len, uz = (bz - az) / len;
-      for (; next < s + len; next += 45) {
-        const t = next - s;
-        bikeSymbol(gb, ax + ux * t - uz * at, az + uz * t + ux * at, back ? -ux : ux, back ? -uz : uz, white, kind === 2);
+    const line = side * (l.w / 2 - BIKE_LANE_W);
+    if (kind === 1) for (const run of r.runs(line)) offsetLine(gb, r.stretch(...run), line, 0.14, white);
+    const o = side * (kind === 1 ? l.w / 2 - BIKE_LANE_W / 2 : l.lanes === 3 ? l.w / 3 : l.w / 4 + 0.2);
+    const way = side < 0 && !l.oneway ? -1 : 1;
+    for (const [s0, s1] of r.runs(o))
+      for (let s = s0 + 9; s < s1 - 3; s += 45) {
+        const [x, z, ux, uz] = r.at(s, o);
+        bikeSymbol(gb, x, z, ux * way, uz * way, white, kind === 2);
       }
-      s += len;
-    }
   });
 }
 
-function laneLines(gb, pts, l, yellow, white) {
-  if (l.bike) bikeMarks(gb, pts, l, white);
+function laneLines(gb, r, yellow, white) {
+  const { l, turn } = r;
+  const line = (o, width, color, dash) => r.runs(o).forEach((run) => offsetLine(gb, r.stretch(...run), o, width, color, dash));
+  if (l.bike) bikeMarks(gb, r, white);
   const major = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(l.cls);
-  if (!l.oneway && (major || l.w >= 8)) {
-    offsetLine(gb, pts, 0.11, 0.1, yellow);
-    offsetLine(gb, pts, -0.11, 0.1, yellow);
+  // The cars' part of the road, between any bike lanes, and its centre line there.
+  const left = -l.w / 2 + (l.bike?.[0] === 1 ? BIKE_LANE_W : 0), right = l.w / 2 - (l.bike?.[1] === 1 ? BIKE_LANE_W : 0);
+  const split = turn ? left + ((right - left) * (turn < 0 ? 1 : 2)) / 3 : 0;
+  if (turn) {
+    // Two lanes run into the signal and one away from it: the centre line moves over, and the inner lane turns left.
+    const inner = (left + right) / 2, lane = left + right - split;
+    for (const [s0, s1] of r.runs(split)) {
+      const t = r.runsOn ? 0 : Math.min(TAPER, (s1 - s0) * 0.6);
+      const [a, b] = turn < 0 ? [s0 + t, s1] : [s0, s1 - t]; // full width from a to b
+      const bend = turn < 0 ? [r.at(s0), r.at(a, split)] : [r.at(b, split), r.at(s1)];
+      for (const o of [0.11, -0.11]) {
+        offsetLine(gb, r.stretch(a, b), split + o, 0.1, yellow);
+        if (t) offsetLine(gb, bend, o, 0.1, yellow);
+      }
+      offsetLine(gb, r.stretch(a, b), lane, 0.12, white);
+      if (!r.stops.length || b - a < 6.3) continue;
+      const [x, z, ux, uz] = r.at(turn < 0 ? b - 6 : a + 6, inner);
+      turnArrow(gb, x, z, -ux * turn, -uz * turn, white);
+    }
+  } else if (!l.oneway && (major || l.w >= 8)) {
+    line(0.11, 0.1, yellow);
+    line(-0.11, 0.1, yellow);
   }
   const lanes = l.lanes || 0;
   if (l.oneway && lanes >= 2) {
-    for (let k = 1; k < lanes; k++) offsetLine(gb, pts, -l.w / 2 + (k * l.w) / lanes, 0.12, white, [3, 9]);
+    for (let k = 1; k < lanes; k++) line(-l.w / 2 + (k * l.w) / lanes, 0.12, white, [3, 9]);
   } else if (!l.oneway && lanes >= 4) {
     const per = l.w / lanes;
     for (let k = 1; k < lanes / 2; k++) {
-      offsetLine(gb, pts, k * per, 0.12, white, [3, 9]);
-      offsetLine(gb, pts, -k * per, 0.12, white, [3, 9]);
+      line(k * per, 0.12, white, [3, 9]);
+      line(-k * per, 0.12, white, [3, 9]);
     }
+  }
+  for (const { s, dir, edge } of r.stops) {
+    const [o0, o1] = l.oneway ? [-l.w / 2, l.w / 2] : dir > 0 ? [-l.w / 2, split - 0.25] : [split + 0.25, l.w / 2];
+    const P = (o, by) => {
+      const [x, z] = r.at(s + dir * (edge(o) + by), o);
+      return [x, 0, z];
+    };
+    gb.quad(P(o0, 0), P(o1, 0), P(o1, STOP), P(o0, STOP), white, UP);
   }
 }
 
-/** Zebra bars, or two parallel lines, along a crossing way. */
-function paintCrossing(gb, pts, style, white) {
-  for (let i = 0; i + 1 < pts.length; i++) {
-    const [ax, az] = pts[i];
-    const [bx, bz] = pts[i + 1];
-    const len = Math.hypot(bx - ax, bz - az);
-    if (len < 0.8) continue;
-    const ux = (bx - ax) / len, uz = (bz - az) / len;
-    const nx = -uz, nz = ux;
-    if (style === 'lines') {
-      offsetLine(gb, [[ax, az], [bx, bz]], 1.5, 0.3, white);
-      offsetLine(gb, [[ax, az], [bx, bz]], -1.5, 0.3, white);
-      continue;
-    }
-    // Bars run parallel to traffic, spaced along the walking direction.
-    for (let t = 0.35; t + 0.5 < len; t += 1.1) {
-      const c0 = [ax + ux * t, az + uz * t], c1 = [ax + ux * (t + 0.55), az + uz * (t + 0.55)];
-      gb.quad([c0[0] + nx * 1.5, 0, c0[1] + nz * 1.5], [c1[0] + nx * 1.5, 0, c1[1] + nz * 1.5], [c1[0] - nx * 1.5, 0, c1[1] - nz * 1.5], [c0[0] - nx * 1.5, 0, c0[1] - nz * 1.5], white, UP);
-    }
+/** Zebra bars, or two parallel lines, along a crosswalk. */
+function paintCrossing(gb, { a, b, style, edges }, white) {
+  if (style === 'lines') {
+    if (edges) for (const e of edges) offsetLine(gb, e, 0, 0.3, white);
+    else for (const o of [WALK / 2, -WALK / 2]) offsetLine(gb, [a, b], o, 0.3, white);
+    return;
+  }
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (len < 0.8) return;
+  const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len;
+  const nx = -uz, nz = ux;
+  // Bars run parallel to traffic, spaced along the walking direction.
+  for (let t = 0.35; t + 0.5 < len; t += 1.1) {
+    const c0 = [a[0] + ux * t, a[1] + uz * t], c1 = [a[0] + ux * (t + 0.55), a[1] + uz * (t + 0.55)];
+    gb.quad([c0[0] + nx * 1.5, 0, c0[1] + nz * 1.5], [c1[0] + nx * 1.5, 0, c1[1] + nz * 1.5], [c1[0] - nx * 1.5, 0, c1[1] - nz * 1.5], [c0[0] - nx * 1.5, 0, c0[1] - nz * 1.5], white, UP);
   }
 }
 

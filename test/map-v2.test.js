@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { areaBboxes, areaBounds, areaWindows, buildingHeights, makeProjection, overpassQuery, placeOptions, processOverpass, rectOfBbox } from '../src/osm/process.js';
+import { areaBboxes, areaBounds, areaWindows, buildingHeights, makeProjection, overpassQuery, placeOptions, placeSign, processOverpass, rectOfBbox } from '../src/osm/process.js';
 import { bikeLanes, fillWall, furnishStreet, outsideCircles, roadJunctions, trimCrossings } from '../src/osm/streets.js';
 import { GeoBuilder, edgeDistance, signedArea } from '../src/scene/geo.js';
 import { addGable, addVault, arcHeight, fitsVault, segmentalArc, vaultFrame } from '../src/scene/vault.js';
@@ -69,6 +69,47 @@ test('LiDAR comes after a height tag and before a floor count, unless the buildi
   assert.deepEqual([rebuilt.source, rebuilt.h], ['levels', 70], '20 floors in 6 m: surveyed before it was built');
   assert.equal(buildingHeights({ 'building:levels': '5' }, null, { h: 15, eave: 0.2, top: 16 }).source, 'levels', 'part of the footprint was bare ground');
   assert.equal(buildingHeights({}, { height: 30 }, m).h, 30, 'an override wins');
+  assert.equal(buildingHeights({ 'building:levels': '1' }, null, { h: 14.9, eave: 14.4, top: 19.3 }).source, 'lidar', 'a church hall: one tall floor is believed');
+});
+
+// ---------- correcting what OSM has ----------
+
+const sq = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+const at0 = { lat: 40, lon: -88 };
+const geo = makeProjection(at0.lat, at0.lon);
+const ll = ([x, z]) => { const [lat, lon] = geo.toLatLon(x, z); return { lat, lon }; };
+const house = {
+  elements: [
+    { type: 'relation', id: 7, tags: { type: 'multipolygon', building: 'yes', height: '20' }, members: [[sq(-20, -20, 20, 20), 'outer'], [sq(-5, -5, 5, 5), 'inner']].map(([r, role]) => ({ type: 'way', role, geometry: [...r, r[0]].map(ll) })) },
+    { type: 'node', id: 8, tags: { entrance: 'yes' }, ...ll([20, 0]) },
+  ],
+};
+const bake = (look) => processOverpass(house, { center: at0, size: 200, overrides: { 'relation/7': look } });
+
+test('a place file can name a building, redraw its outline and take its mapped doors away', () => {
+  const plain = bake({});
+  assert.equal(plain.doors.length, 1);
+  assert.equal(plain.buildings[0].name, undefined);
+  const a = bake({ name: 'Corner House', outline: [[-20, -20], [30, -20], [30, 20], [-20, 20]], doors: false });
+  const [b] = a.buildings;
+  assert.equal(b.name, 'Corner House');
+  assert.equal(Math.max(...b.outer.filter((_, i) => i % 2 === 0)), 30);
+  assert.equal(b.holes.length, 1, 'its courtyard stays');
+  assert.equal(a.doors.length, 0);
+});
+
+test('parts from a place file always replace the outline, however little of it they cover', () => {
+  const a = bake({ parts: [{ outer: sq(-20, -20, -10, 20), height: 8 }, { outer: sq(12, -20, 20, 20), height: 25, min: 3 }] });
+  assert.equal(a.buildings[0].hasParts, 1, 'the 20 m block is not drawn as well');
+  assert.deepEqual(a.parts.map((p) => [p.h, p.min]), [[8, undefined], [25, 3]], 'and they keep their own heights');
+  assert.ok(a.parts.every((p) => !('own' in p)), 'the marker stays out of the baked file');
+});
+
+test('a free-standing sign can face any compass bearing', () => {
+  const n = (facing) => placeSign({ text: 'X', free: true, at: [0, 0], facing }, null).n.map((v) => v + 0); // no -0
+  assert.deepEqual([n('W'), n(270), n(undefined)], [[-1, 0], [-1, 0], [0, 1]]);
+  near(n(252)[0], -0.95, 0.01);
+  near(n(252)[1], 0.31, 0.01, 'west-southwest leans south');
 });
 
 // ---------- the vault roof ----------
@@ -195,6 +236,19 @@ test('lane paint is cut out of junctions', () => {
   assert.deepEqual(outsideCircles([[-50, 0], [50, 0]], j), [[[-50, 0], [-7, 0]], [[7, 0], [50, 0]]]);
 });
 
+test('a street in a place file can have one width, whatever its lane tags say along it', () => {
+  const { toLatLon } = makeProjection(40, -88);
+  const way = (id, x0, x1, lanes) => ({
+    type: 'way', id, tags: { highway: 'tertiary', name: 'Green Street', lanes },
+    geometry: [x0, x1].map((x) => { const [lat, lon] = toLatLon(x, 0); return { lat, lon }; }),
+  });
+  const raw = { elements: [way(1, -60, -20, '2'), way(2, -20, 20, '3'), way(3, 20, 90, '2')] };
+  const widths = (streets) => processOverpass(raw, { center: { lat: 40, lon: -88 }, size: 200, streets }).lines.map((l) => l.w);
+  const street = { names: ['Green Street'], within: [-80, -20, 40, 20] };
+  assert.deepEqual(widths([street]), [6.6, 9.9, 6.6]);
+  assert.deepEqual(widths([{ ...street, width: 9.8 }]), [9.8, 9.8, 6.6], 'past the rectangle it keeps its own');
+});
+
 test('storefronts fill a wall without overlapping', () => {
   const wall = { len: 40, key: 'w', fronts: [{ u: 8, w: 4, name: 'A', kind: 'food' }, { u: 15, w: 4, name: 'B', kind: 'shop' }] };
   const all = fillWall(wall, true).sort((a, b) => a.u - b.u);
@@ -230,6 +284,8 @@ test('baked Green Street: storefronts, shelters, trees and signs on both sides, 
   // Fourth Street crosses Green at about x = -560, Wright at -142; the street runs along z = -180.
   const near = ([x, z]) => x > -560 && x < -142 && z > -205 && z < -160;
   const sides = (list) => [list.filter((q) => q[1] < -181).length, list.filter((q) => q[1] > -181).length];
+  const road = area.lines.filter((l) => l.kind === 'road' && l.pts.every((v, i) => (i % 2 ? v > -182 && v < -170 : v > -545 && v < -141)));
+  assert.deepEqual([road.length >= 4, ...new Set(road.map((l) => l.w))], [true, 9.8], 'its curbs run straight');
   const fronts = area.shops.filter(near), trees = area.trees.filter(near), shelters = area.props.filter((p) => p[2] === 5 && p[4] === 1 && near(p));
   for (const [what, [n, s], min] of [['storefronts', sides(fronts), 20], ['trees', sides(trees), 10], ['shelters', sides(shelters), 1], ['named signs', sides(fronts.filter((f) => f[5])), 8]])
     assert.ok(n >= min && s >= min, `${what}: ${n} north, ${s} south`);

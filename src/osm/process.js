@@ -155,9 +155,11 @@ export function buildingHeights(tags, override, measured = null) {
   const roofLevels = parseFloat(tags['roof:levels']) || 0;
   if (!(h > 0)) {
     const perLevel = measured && levels > 0 ? (measured.tiers ? measured.top : measured.h) / (levels + roofLevels) : NaN;
-    // A mapped floor count also wins where a tenth of the footprint was bare ground (part of it is newer).
+    // The survey wins, even where it makes for tall floors: mapped counts run low far more often than a
+    // building is replaced by a lower one. The count wins where the survey is far too low for it (built
+    // since), or where a tenth of the footprint was bare ground (part of it is newer).
     const partial = measured?.eave < 1 && levels > 0;
-    if (measured && !(o.levels > 0) && !partial && !(perLevel < 2.4 || perLevel > 6.5)) {
+    if (measured && !(o.levels > 0) && !partial && !(perLevel < 2.4)) {
       h = measured.h;
       source = 'lidar';
     } else if (levels > 0) {
@@ -498,7 +500,7 @@ const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
  *                          extra: { areas: [{kind, outer, surface}], barriers: [{kind, h, pts}], lines: [{kind, w, pts}], trees: [[x, z, form, h, r, tint]], props: [[x, z, kind, yaw°, extra]], entrances: [[x, z, main?]] }
  *                          in local meters, for what OSM doesn't map (a pool deck),
  *                          heights: { [osm id]: {h, eave, top} } (scripts/heights.mjs),
- *                          overrides: { [osm id or name]: {levels|height|min|material|skip, ...look} },
+ *                          overrides: { [osm id or name]: {levels|height|min|material|name|outline|doors|skip, ...look} },
  *                          defaults: { [building type]: look } }  (looks: see LOOK_KEYS)
  * @returns {object} area  compact projected data, see README "Area data format"
  */
@@ -526,6 +528,7 @@ export function processOverpass(raw, opts) {
   const bridges = [];
   const passagePaths = []; // tunnel=building_passage
   const rawShops = [];
+  const doorless = new Set(); // buildings whose place-file entry draws their entrances itself
   const signs = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, lidar: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
@@ -580,7 +583,10 @@ export function processOverpass(raw, opts) {
     const tiers = !isPart && !override?.height && !override?.parts && (source === 'lidar' || source === 'height') ? measured?.tiers : null;
     const h = tiers ? measured.base : h0;
     let added = null;
-    for (const poly of polygonsOf(el)) {
+    // A place file can correct a footprint (its courtyards stay) and give an unnamed building its name.
+    const polys = polygonsOf(el);
+    if (override?.outline && polys[0]) polys[0].outer = cleanRing(override.outline.map(([x, z]) => [x, z]));
+    for (const poly of polys) {
       if (!near(poly.outer)) continue;
       const s = simplifyPoly(poly, 0.25, isPart ? 1 : 4); // drop slivers under 4 m²
       if (!s) { stats.dropped++; continue; }
@@ -588,8 +594,9 @@ export function processOverpass(raw, opts) {
       if (min > 0) b.min = r1(min);
       if (canopy) b.canopy = 1;
       if (s.holes.length) b.holes = s.holes.map(flat);
-      const label = tags.name || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
+      const label = override?.name || tags.name || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
       if (label) b.name = label;
+      if (override?.doors === false) doorless.add(b);
       if (!isPart && tags.building !== 'yes') b.use = tags.building;
       const mat = override?.material || tags['building:material'] || tags['building:facade:material'];
       if (mat) b.mat = mat;
@@ -622,7 +629,7 @@ export function processOverpass(raw, opts) {
       buildings.push(b);
       added ||= b;
       stats.buildings++;
-      if (tags.name) stats.named++;
+      if (tags.name || override?.name) stats.named++;
       stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
     }
     if (added && override && override.parts) addOverrideParts(override.parts, added);
@@ -653,10 +660,11 @@ export function processOverpass(raw, opts) {
    * outline like OSM building:parts, so the outline is hidden but still named.
    */
   function addOverrideParts(specs, parent) {
+    parent.hasParts = 1;
     specs.forEach((sp, i) => {
       const ring = cleanRing((sp.outer || []).map(([x, z]) => [x, z]));
       if (ring.length < 3 || Math.abs(ringArea(ring)) < 1) return;
-      const p = { id: `${parent.id}#${i + 1}`, h: r1(sp.height ?? parent.h), outer: flat(ring) };
+      const p = { id: `${parent.id}#${i + 1}`, own: 1, h: r1(sp.height ?? parent.h), outer: flat(ring) };
       if (sp.min > 0) p.min = r1(sp.min);
       for (const k of ['use', 'mat', 'col']) if (parent[k] != null) p[k] = parent[k];
       const look = lookFor(sp, null, {});
@@ -793,10 +801,17 @@ export function processOverpass(raw, opts) {
   linkParts(buildings, parts);
   addPassages(passagePaths, buildings);
   const passages = buildings.flatMap((b) => b.passages || []);
-  const doors = placeDoors(entrances, buildings, r1);
+  const through = passages.filter((p) => !p.back);
+  const doors = placeDoors(entrances, buildings, r1, doorless);
+  const furnished = streets.map((st) => ({ ...st, runs: lines.filter((l) => l.kind === 'road' && (st.names || [st.name]).includes(lineNames.get(l))) }));
+  for (const st of furnished) {
+    if (!st.width) continue;
+    const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];
+    // OSM gives lane counts, not widths, so a street would step in or out where its lane tags change.
+    for (const l of st.runs) if (l.pts.every((v, i) => (i % 2 ? v >= z0 && v <= z1 : v >= x0 && v <= x1))) l.w = r1(st.width);
+  }
   addNodeCrossings(crossingNodes, lines, r1);
   trimCrossings(lines, r1);
-  const furnished = streets.map((st) => ({ ...st, runs: lines.filter((l) => l.kind === 'road' && (st.names || [st.name]).includes(lineNames.get(l))) }));
   for (const st of furnished) {
     if (!st.shelters) continue;
     const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];
@@ -811,7 +826,7 @@ export function processOverpass(raw, opts) {
   const clear = ([x, z]) => !passages.some((p) => inPassage(p, x, z, 1));
   keepOnly(trees, clear);
   keepOnly(props, clear);
-  const ways = passages.map((p) => {
+  const ways = through.map((p) => {
     const F = passageFrame(p);
     return { kind: 'path', w: Math.max(p.w, p.pa?.[0] || 0, p.pb?.[0] || 0), pts: [...F.at(-4, 0), ...F.at(F.L + 4, 0)] };
   });
@@ -831,7 +846,7 @@ export function processOverpass(raw, opts) {
   Object.assign(stats, {
     parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length,
     waterways: waterways.length, bridges: bridges.length, shops: shops.length, signs: signs.length,
-    passages: passages.length,
+    passages: through.length,
   });
 
   return {
@@ -921,6 +936,12 @@ function linkParts(buildings, parts) {
   const coverage = new Map();
   const keep = [];
   for (const p of parts) {
+    if (p.own) {
+      // Drawn by the place file, which has already put them in place of their outline.
+      delete p.own;
+      keep.push(p);
+      continue;
+    }
     const ring = pairs(p.outer);
     const [cx, cz] = ring.reduce((s, q) => [s[0] + q[0] / ring.length, s[1] + q[1] / ring.length], [0, 0]);
     const parent = buildings.find((b) => pointInRing(cx, cz, pairs(b.outer)) && !(b.holes || []).some((h) => pointInRing(cx, cz, pairs(h))));
@@ -978,8 +999,8 @@ function addPassages(paths, buildings) {
   }
 }
 
-/** Snaps entrance nodes onto the nearest building wall; returns [x, z, nx, nz, main] with an outward normal. */
-function placeDoors(entrances, buildings, r1) {
+/** Snaps entrance nodes onto the nearest building wall; returns [x, z, nx, nz, main (0, 1, or 2 inside a passage)] with an outward normal. */
+function placeDoors(entrances, buildings, r1, doorless = new Set()) {
   const doors = [];
   for (const e of entrances) {
     let best = null;
@@ -1006,17 +1027,19 @@ function placeDoors(entrances, buildings, r1) {
       });
       // Doors inside a passage open off its side walls.
       for (const p of b.passages || [])
-        for (const [ax, az, bx, bz, nx, nz] of passageWalls(p, rings.map(pairs))) {
+        for (const [ax, az, bx, bz, nx, nz, back = 0] of passageWalls(p, rings.map(pairs))) {
           const len = Math.hypot(bx - ax, bz - az);
           if (len < 1.6) continue;
           const t = Math.max(0.7 / len, Math.min(1 - 0.7 / len, ((e.x - ax) * (bx - ax) + (e.z - az) * (bz - az)) / (len * len)));
           const x = ax + t * (bx - ax), z = az + t * (bz - az);
-          const d = Math.hypot(e.x - x, e.z - z);
-          if (d < 1 && (!best || d < best.d)) best = { d, side: true, x, z, nx, nz };
+          const d = Math.max(0, Math.hypot(e.x - x, e.z - z) - back); // a door mapped on the outline moves to a niche's back wall
+          if (d < 1 && (!best || d <= best.d)) best = { d, side: true, x, z, nx, nz };
         }
     }
     if (best && !best.side && best.b.passages?.some((p) => inPassage(p, best.x, best.z, 0.8))) continue; // the opening is the entrance
-    if (best) doors.push([r1(best.x), r1(best.z), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, e.main ? 1 : 0]);
+    if (best?.b && doorless.has(best.b)) continue;
+    // Under a passage's low ceiling a main entrance is double doors with no canopy (2).
+    if (best) doors.push([r1(best.x), r1(best.z), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, e.main ? (best.side ? 2 : 1) : 0]);
   }
   return doors;
 }
@@ -1153,7 +1176,7 @@ const SIGN_SIDES = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
 /**
  * A sign from a place file, on building b's wall nearest `at` (or its longest wall facing `side`),
  * `out` m in front of it. `blade` turns it to stick out from the wall, readable from both ways along
- * the street; `free` stands it exactly at `at`, facing `facing`. Returns
+ * the street; `free` stands it exactly at `at`, facing `facing`: a side, or a compass bearing. Returns
  * { p: [x, z], n: [nx, nz], y, w, h, d, text, shape, bg, fg, accent, font, sizes, two } or null.
  */
 export function placeSign(sp, b) {
@@ -1162,7 +1185,8 @@ export function placeSign(sp, b) {
   if (sp.free) {
     if (!sp.at) return null;
     p = sp.at;
-    n = SIGN_SIDES[sp.facing || 'S'] || SIGN_SIDES.S;
+    const t = (sp.facing * Math.PI) / 180;
+    n = typeof sp.facing === 'number' ? [Math.sin(t), -Math.cos(t)] : SIGN_SIDES[sp.facing] || SIGN_SIDES.S;
   } else {
     const f = b.outer;
     const m = f.length / 2;

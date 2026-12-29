@@ -4,7 +4,10 @@
 //
 // A passage is { a: [x, z], b: [x, z], w, h, pa: [w, d], pb: [w, d], col }: it runs from the outside
 // wall at `a` to the courtyard (or far) wall at `b`, `w` wide and `h` high. `pa` and `pb` are wider
-// porches at either end, `d` deep; `col` is the spacing of round columns across a porch.
+// porches at either end, `d` deep; `col` is the spacing of round columns across a porch, or across each
+// of the `rows` [[u, n], ...]: n columns standing u m in from `a`. `jamb` is the width of the plain wall
+// kept on both sides of the opening. With a `back` (a facade recipe) it is no way through but a niche that
+// stops at a wall at `b`, e.g. a glazed ground floor set back under the floors above.
 
 const MOUTH = 1.5; // the opening is cut this far past a and b, so walls at an angle to it open fully
 
@@ -24,11 +27,12 @@ export function passageFrame(p) {
 
 /** The opening's plan as rectangles [u0, u1, half width] that meet end to end: porch, passage, porch. */
 export function passageRects(p, L = passageFrame(p).L) {
-  const da = p.pa ? p.pa[1] : -MOUTH, db = p.pb ? L - p.pb[1] : L + MOUTH;
+  const end = p.back ? L : L + MOUTH;
+  const da = p.pa ? p.pa[1] : -MOUTH, db = p.pb ? L - p.pb[1] : end;
   const out = [];
   if (p.pa) out.push([-MOUTH, da, p.pa[0] / 2]);
   out.push([da, db, p.w / 2]);
-  if (p.pb) out.push([db, L + MOUTH, p.pb[0] / 2]);
+  if (p.pb) out.push([db, end, p.pb[0] / 2]);
   return out;
 }
 
@@ -39,7 +43,7 @@ export function inPassage(p, x, z, pad = 0) {
   return passageRects(p, F.L).some(([u0, u1, hw]) => u >= u0 - pad && u <= u1 + pad && Math.abs(s) <= hw + pad);
 }
 
-/** Merged intervals [t0, t1] of the wall a-b (0..1 along it) that a building's passages leave open, each with its height. */
+/** Merged intervals [t0, t1, height, jamb] of the wall a-b (0..1 along it) that a building's passages leave open. */
 export function wallGaps(ax, az, bx, bz, passages) {
   const cuts = [];
   for (const p of passages || []) {
@@ -47,7 +51,7 @@ export function wallGaps(ax, az, bx, bz, passages) {
     const [ua, sa] = F.local(ax, az), [ub, sb] = F.local(bx, bz);
     for (const [u0, u1, hw] of passageRects(p, F.L)) {
       const t = clip(ua, ub - ua, u0, u1, clip(sa, sb - sa, -hw, hw, [0, 1]));
-      if (t && t[1] - t[0] > 1e-6) cuts.push([...t, p.h]);
+      if (t && t[1] - t[0] > 1e-6) cuts.push([...t, p.h, p.jamb || 0]);
     }
   }
   cuts.sort((a, b) => a[0] - b[0]);
@@ -55,7 +59,7 @@ export function wallGaps(ax, az, bx, bz, passages) {
   for (const c of cuts) {
     const last = out[out.length - 1];
     if (last && c[0] <= last[1] + 1e-6 && last[2] === c[2]) last[1] = Math.max(last[1], c[1]);
-    else if (last && c[0] < last[1]) c[1] > last[1] && out.push([last[1], c[1], c[2]]);
+    else if (last && c[0] < last[1]) c[1] > last[1] && out.push([last[1], ...c.slice(1)]);
     else out.push(c);
   }
   return out;
@@ -85,18 +89,19 @@ export function solidSpans(gaps) {
 
 /**
  * The passage's own side walls [ax, az, bx, bz, nx, nz], with normals into the opening, kept to where
- * they are inside the building. `rings` are its outline and courtyards as [[x, z], ...].
+ * they are inside the building. `rings` are its outline and courtyards as [[x, z], ...]. A niche's back
+ * wall comes last, with the niche's depth as a seventh number.
  */
 export function passageWalls(p, rings) {
   const F = passageFrame(p);
   const rects = passageRects(p, F.L);
   const out = [];
-  const add = (u0, s0, u1, s1, nu, ns) => {
+  const add = (u0, s0, u1, s1, nu, ns, ...rest) => {
     const a = F.at(u0, s0), b = F.at(u1, s1);
     const n = [F.d[0] * nu + F.n[0] * ns, F.d[1] * nu + F.n[1] * ns];
     for (const [t0, t1] of insideSpans(a, b, rings)) {
       const q = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      out.push([...q(t0), ...q(t1), ...n]);
+      out.push([...q(t0), ...q(t1), ...n, ...rest]);
     }
   };
   for (const sg of [-1, 1]) {
@@ -106,6 +111,10 @@ export function passageWalls(p, rings) {
       // The step between a porch and the narrower passage faces out of the porch.
       if (next && Math.abs(next[2] - hw) > 0.01) add(u1, sg * hw, u1, sg * next[2], next[2] < hw ? -1 : 1, 0);
     });
+  }
+  if (p.back) {
+    const hw = rects[rects.length - 1][2];
+    add(F.L, -hw, F.L, hw, -1, 0, F.L);
   }
   return out;
 }
@@ -125,10 +134,11 @@ export function passageFloor(p, rings) {
   return out;
 }
 
-/** Column positions across the passage's porches: at the outside face and at the back, clear of the way through. */
+/** Column positions: in the passage's `rows`, or across its porches at the outside face and at the back, clear of the way through. */
 export function passageColumns(p) {
   if (!p.col) return [];
   const F = passageFrame(p);
+  if (p.rows) return p.rows.flatMap(([u, n]) => Array.from({ length: n }, (_, i) => F.at(u, (i - (n - 1) / 2) * p.col)));
   const out = [];
   const row = (u, w) => {
     const n = Math.max(1, Math.floor((w / 2 - 0.4 - p.col / 2) / p.col) + 1);
@@ -180,12 +190,16 @@ function inRing(x, z, ring) {
 
 const r1 = (v) => Math.round(v * 10) / 10;
 
-/** A place file's passage { from, to, width, height, porch, porchTo, columns } in the baked form. */
+/** A place file's passage { from, to, width, height, porch, porchTo, columns, rows, jamb, back } in the baked form. */
 export function bakePassage(s) {
   const p = { a: s.from.map(r1), b: s.to.map(r1), w: r1(s.width ?? 3), h: r1(s.height ?? 3) };
+  const r2 = (v) => Math.round(v * 100) / 100;
   if (s.porch) p.pa = [r1(s.porch.width), r1(s.porch.depth)];
   if (s.porchTo) p.pb = [r1(s.porchTo.width), r1(s.porchTo.depth)];
-  if (s.columns) p.col = r1(s.columns);
+  if (s.columns) p.col = r2(s.columns);
+  if (s.rows) p.rows = s.rows.map(([u, n]) => [r2(u), n]);
+  if (s.jamb) p.jamb = r2(s.jamb);
+  if (s.back) p.back = s.back;
   return p;
 }
 

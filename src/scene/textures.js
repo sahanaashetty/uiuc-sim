@@ -756,8 +756,13 @@ export function makeFacadeTextures(anisotropy = 4, scale = 1, { look = 'detailed
 // optional recessed panel: { panel: [w, h] }). Window kinds: 'rect', 'arch' (round head), 'seg'
 // (segmental head). Heads: 'keystone' (splayed stone lintel), 'stone' (lintel), 'brick' (soldier
 // course), 'cornice' (stone surround with a cornice), 'hood' (arched hood moulding), 'voussoir'
-// (stone arch ring), 'none'. Each recipe gets its own texture, at true scale, `bays` bays wide (4 unless
-// set: a one-off front such as an entrance pavilion can use 1).
+// (stone arch ring), 'none'. A window can have uneven panes: lights: [{ h, w: [...], screens: [...] }]
+// lists its rows from the top, the widths of the panes in each and which of them have insect screens;
+// blinds: a colour, for closed blinds behind the glass. A window group's `only` lists the bays of the
+// texture it is in. Each recipe gets its own texture, at true scale, `bays` bays wide (4 unless set: a
+// one-off front such as an entrance pavilion can use 1).
+// How a recipe fits a wall is up to buildings.js: `ends` (m of bare wall kept at both ends), `shortest`
+// (walls shorter than this stay bare) and a floor's `units` (boxes standing out of the wall in each bay).
 
 export const RECIPE_BAYS = 4;
 /** How many bays a recipe's texture holds: `bays` (e.g. 1 for a one-off entrance front), else RECIPE_BAYS. */
@@ -1009,7 +1014,12 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
   g.save();
   openingPath(g, x, y, w, h, rise);
   g.clip();
-  if (f.tint || R.tint) {
+  if (f.blinds) {
+    g.fillStyle = f.blinds;
+    g.fillRect(x, y, w, h);
+    g.fillStyle = 'rgba(50,65,75,.13)';
+    for (let yy = y + 0.05 * k; !clean && yy < y + h; yy += 0.1 * k) g.fillRect(x, yy, w, 0.03 * k);
+  } else if (f.tint || R.tint) {
     const grad = g.createLinearGradient(0, y, 0, y + h);
     grad.addColorStop(0, shade(f.tint || R.tint, clean ? 1.25 : 1.05));
     grad.addColorStop(1, shade(f.tint || R.tint, clean ? 0.8 : 0.55));
@@ -1024,17 +1034,20 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
     sky.addColorStop(1, 'rgba(205,220,235,0)');
     g.fillStyle = sky;
     g.fillRect(x, y, w, h);
-    if (f.tint || R.tint) markGlass(g, x, y, w, h);
+    if (f.blinds || f.tint || R.tint) markGlass(g, x, y, w, h);
   }
   // Frame and panes.
   const [cols, rows] = f.panes || R.panes || [2, 2];
   const bar = Math.max(1, 0.05 * k);
   g.fillStyle = frame;
-  for (let c = 1; c < cols; c++) g.fillRect(x + (c * w) / cols - bar / 2, y, bar, h);
-  const body = h - rise; // panes below the head
-  for (let q = 1; q < rows; q++) g.fillRect(x, y + rise + (q * body) / rows - bar / 2, w, bar);
-  if (rise) g.fillRect(x, y + rise - bar, w, bar * 1.6); // transom at the springing line
-  if (rows >= 2 && rows % 2 === 0 && f.sash !== false) g.fillRect(x, y + rise + body / 2 - bar, w, bar * 2); // meeting rail
+  if (f.lights) uneven();
+  else {
+    for (let c = 1; c < cols; c++) g.fillRect(x + (c * w) / cols - bar / 2, y, bar, h);
+    const body = h - rise; // panes below the head
+    for (let q = 1; q < rows; q++) g.fillRect(x, y + rise + (q * body) / rows - bar / 2, w, bar);
+    if (rise) g.fillRect(x, y + rise - bar, w, bar * 1.6); // transom at the springing line
+    if (rows >= 2 && rows % 2 === 0 && f.sash !== false) g.fillRect(x, y + rise + body / 2 - bar, w, bar * 2); // meeting rail
+  }
   g.strokeStyle = frame;
   g.lineWidth = Math.max(1.5, 0.16 * k); // half of it shows inside the clip
   openingPath(g, x, y, w, h, rise);
@@ -1045,6 +1058,28 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
     g.fillRect(x - 0.1 * k, y + h, w + 0.2 * k, 0.12 * k);
   }
   emit(x, y + rise * 0.6, w, h - rise * 0.6);
+
+  /** Panes of the sizes listed in f.lights, scaled to fill the window, with bars between them. */
+  function uneven() {
+    const sum = (a) => a.reduce((s, v) => s + v, 0);
+    const ky = h / sum(f.lights.map((l) => l.h));
+    let yy = y;
+    for (const l of f.lights) {
+      const kx = w / sum(l.w), lh = l.h * ky;
+      let xx = x;
+      l.w.forEach((pw, i) => {
+        if (l.screens?.includes(i)) {
+          g.fillStyle = f.screen || '#8d9a9c';
+          g.fillRect(xx, yy, pw * kx, lh);
+          g.fillStyle = frame;
+        }
+        if (i) g.fillRect(xx - bar / 2, yy, bar, lh);
+        xx += pw * kx;
+      });
+      if (yy > y) g.fillRect(x, yy - bar / 2, w, bar);
+      yy += lh;
+    }
+  }
 }
 
 /**
@@ -1118,6 +1153,7 @@ function drawRecipe(g, R, W, H, kx, ky, r, emit, onBase) {
     const sill = (f.sill ?? 0.9) * ky;
     const groupW = n * ww + (n - 1) * gap;
     for (let b = 0; b < nb; b++) {
+      if (f.only && !f.only.includes(b)) continue;
       const xc = (b + 0.5) * bay + (f.offset ?? 0) * kx;
       const x0 = xc - groupW / 2;
       const top = yb - sill - wh;
