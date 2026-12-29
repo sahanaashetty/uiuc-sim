@@ -599,7 +599,7 @@ export function addChimney(ctx, x, z, spec, info) {
   masonryPrism(ctx, spec.wall || ctx.chimneyStyle || ctx.style, ring, info.wallTop - 0.5, y1);
   const cap = C(spec.cap || ctx.trim);
   ctx.plain.box(x, y1, z, w + 0.25, 0.28, d + 0.25, yaw, cap);
-  const pots = Math.max(1, Math.round(d / 0.9));
+  const pots = spec.pots ?? Math.max(1, Math.round(d / 0.9)); // 0 for a plain brick penthouse
   const c = Math.cos(yaw), s = Math.sin(yaw);
   for (let i = 0; i < pots; i++) {
     const lz = -d / 2 + ((i + 0.5) * d) / pots;
@@ -780,17 +780,20 @@ function plainBand(ctx, spec, info) {
 
 /**
  * Free-standing stone pylons with a lantern on top, e.g. flanking an entrance: `at` is a list of
- * [x, z] points; h is the height to the top of the cap, w the shaft's width.
+ * [x, z] points; h is the height to the top of the cap, w the shaft's width. With a `facade` recipe
+ * the shaft is built of its masonry, e.g. a colonnade's brick piers with stone caps `cap` m high.
  */
 function pylons(ctx, spec) {
   const c = C(spec.color || ctx.trim);
-  const h = spec.h ?? 4.5, w = spec.w ?? 0.8;
+  const h = spec.h ?? 4.5, w = spec.w ?? 0.8, cap = spec.cap ?? 0.35;
   const lamp = C(spec.lampColor || '#2b2b2a');
+  const shaft = spec.facade && ctx.recipeStyle(spec.facade);
   for (const [x, z] of spec.at || []) {
     const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(x, z);
     ctx.plain.box(x, 0, z, w + 0.4, 0.7, w + 0.4, yaw, c.clone().multiplyScalar(0.92));
-    ctx.plain.box(x, 0.7, z, w, h - 1.05, w, yaw, c);
-    ctx.plain.box(x, h - 0.35, z, w + 0.25, 0.35, w + 0.25, yaw, c);
+    if (shaft) masonryPrism(ctx, shaft, square(x, z, w, yaw), 0.7, h - cap);
+    else ctx.plain.box(x, 0.7, z, w, h - cap - 0.7, w, yaw, c);
+    ctx.plain.box(x, h - cap, z, w + 0.25, cap, w + 0.25, yaw, c);
     if (spec.lamp !== false) {
       // A lantern: dark frame, pale glass, a small cap.
       ctx.plain.box(x, h, z, 0.5, 0.12, 0.5, yaw, lamp);
@@ -902,15 +905,40 @@ function canopy(ctx, spec, info) {
   }
 }
 
-/** A flight of steps up to a platform `h` high in front of a wall: `w` wide, platform `d` deep. */
+/**
+ * A flight of steps up to a platform `h` high in front of a wall: `w` wide, platform `d` deep. The
+ * flight can be narrower (`stepWidth`) and have `rails` white handrails spread across it.
+ */
 function steps(ctx, spec, info) {
   const F = placeOnWall(info.outer, spec);
   if (!F) return;
   const c = C(spec.color || '#c9c3b6'), h = spec.h ?? 1, w = spec.w ?? 6, d = spec.d ?? 3;
+  const sw = spec.stepWidth ?? w, tread = 0.34;
   const n = Math.max(1, Math.round(h / 0.17));
+  const run = n * tread;
   boxF(ctx.plain, F, 0, 0, d / 2, w, h, d, c);
-  for (let i = 1; i < n; i++) boxF(ctx.plain, F, 0, 0, d + (i - 0.5) * 0.34, w, h * (1 - i / n), 0.34, c.clone().multiplyScalar(i % 2 ? 0.93 : 1));
-  for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (w / 2 + 0.3), 0, (d + n * 0.34) / 2, 0.6, h + 0.25, d + n * 0.34, c.clone().multiplyScalar(0.96));
+  for (let i = 1; i < n; i++) boxF(ctx.plain, F, 0, 0, d + (i - 0.5) * tread, sw, h * (1 - i / n), tread, c.clone().multiplyScalar(i % 2 ? 0.93 : 1));
+  const from = sw < w ? d : 0; // cheek walls: beside the flight, and the platform too when it is no wider
+  for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (sw / 2 + 0.3), 0, (from + d + run) / 2, 0.6, h + 0.25, d + run - from, c.clone().multiplyScalar(0.96));
+  const railC = C(spec.railColor || '#e4e7e8');
+  for (let k = 0; k < (spec.rails || 0); k++) {
+    const u = spec.rails === 1 ? 0 : -sw / 2 + 0.25 + (k * (sw - 0.5)) / (spec.rails - 1);
+    const y = (out) => h * Math.max(0, Math.min(1, 1 - (out - d) / run)); // the slope of the flight
+    const stops = [d - 0.7, d, d + run / 2, d + run];
+    for (const out of stops) ctx.plain.beam(F.P(u, y(out), out), F.P(u, y(out) + 0.92, out), 0.025, railC);
+    for (const lift of [0.5, 0.92]) for (let i = 0; i + 1 < stops.length; i++) ctx.plain.beam(F.P(u, y(stops[i]) + lift, stops[i]), F.P(u, y(stops[i + 1]) + lift, stops[i + 1]), 0.03, railC);
+  }
+  // The ground is flat, so nobody can climb it: a platform too high to see over from its foot blocks the
+  // way, and so do the steps above that height.
+  if (h > 1.2) {
+    const reach = d + (1 - 1.2 / h) * run;
+    const block = (half, w0, w1) => {
+      const c4 = [F.at(-half, w0), F.at(-half, w1), F.at(half, w1), F.at(half, w0)];
+      c4.slice(1).forEach((q, i) => ctx.segments.push([...c4[i], ...q]));
+    };
+    block(w / 2, 0, d);
+    block(sw / 2 + 0.6, d, reach);
+  }
 }
 
 export const FEATURES = { columns, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };

@@ -25,6 +25,8 @@ function recipesIn(place) {
   const add = (name, look) => {
     if (look.facade) out.push([name, look.facade]);
     for (const [side, st] of Object.entries(look.sides || {})) if (typeof st === 'object') out.push([`${name} ${side}`, st]);
+    for (const [side, st] of Object.entries(look.courtyard || {})) if (st.floors) out.push([`${name} courtyard ${side}`, st]);
+    for (const p of look.passages || []) if (p.back) out.push([`${name} niche`, p.back]);
     for (const f of look.features || []) if (f.facade) out.push([`${name} ${f.type} ${f.side}`, f.facade]);
   };
   for (const [name, look] of Object.entries(place.overrides || {})) {
@@ -52,6 +54,12 @@ test('researched facades in the UIUC place file are well formed', () => {
         assert.ok(WALLS.includes(st.wall || 'plain'), `${at}: strip wall ${st.wall}`);
         assert.ok(Math.abs(st.offset ?? 0) + (st.w ?? 3) / 2 <= R.bay / 2 + 0.01, `${at}: strip inside its bay`);
       }
+      for (const l of [f, ...(f.groups || [])].flatMap((g) => g.lights || [])) {
+        assert.ok(l.h > 0 && l.w.every((w) => w > 0), `${at}: pane sizes`);
+        for (const k of l.screens || []) assert.ok(k >= 0 && k < l.w.length, `${at}: screen on pane ${k}`);
+      }
+      for (const u of [...(f.units || []), ...(f.groups || [])]) for (const k of u.only || []) assert.ok(k >= 0 && k < recipeBays(R), `${at}: bay ${k} of ${recipeBays(R)}`);
+      for (const u of f.units || []) assert.ok((u.sill ?? 0) + u.h <= (f.h ?? 3.6) && u.w > 0, `${at}: unit fits its floor`);
       // Each window group (or the floor itself) must fit in its bay, off-centre groups included.
       for (const G of f.groups || [null]) {
         const g = G ? { ...f, ...G } : f;

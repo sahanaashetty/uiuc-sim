@@ -45,7 +45,7 @@ export function vaultFrame(ring, across = false) {
 /**
  * Adds a vault over `ring`, springing at height y0. gb: { roof, plain } GeoBuilders.
  * spec: { rise, ribs (bay spacing, m), endWalls ('gable' | 'hip' | 'open'), across, overhang,
- *   ribColor, edgeColor, endColor, soffitColor,
+ *   ribColor, edgeColor, endColor, soffitColor, soffitGlow (above 1 for a translucent canopy, lit from above),
  *   endWindow: { inset, sill, depth, bays, frame, glass } }
  * Returns { crown, frame, arc }.
  */
@@ -112,7 +112,7 @@ export function addVault(gb, ring, y0, spec, roofColor, trimColor) {
       if (ends === 'gable') endWall(sg);
     }
     if (ends === 'open') {
-      const sc = C(spec.soffitColor || '#e9ebea');
+      const sc = C(spec.soffitColor || '#e9ebea').multiplyScalar(spec.soffitGlow ?? 1);
       for (let i = 0; i < N; i++) shell(gb.plain, theta(i), theta(i + 1), -L, L, -0.12, sc, -1);
     }
   }

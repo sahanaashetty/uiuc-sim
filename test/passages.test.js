@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Collider } from '../src/collision.js';
 import { makeProjection, processOverpass } from '../src/osm/process.js';
-import { bakePassage, inPassage, passageColumns, passageFloor, passageFromPath, passageWalls, solidSpans, wallGaps } from '../src/osm/passages.js';
+import { bakePassage, inPassage, passageColumns, passageFloor, passageFrame, passageFromPath, passageRects, passageWalls, solidSpans, wallGaps } from '../src/osm/passages.js';
 import { RADIUS } from '../src/controls/player.js';
 
 const pairs = (f) => Array.from({ length: f.length / 2 }, (_, i) => [f[i * 2], f[i * 2 + 1]]);
@@ -109,6 +109,27 @@ test('columns stand across the porch and leave the way through clear', () => {
   assert.deepEqual(passageColumns(hall.passages[0]), []);
 });
 
+test('a niche stops at its back wall: you can step under the floors above, but not through', () => {
+  const back = { bay: 3, floors: [{ h: 2.7 }] };
+  const niche = bakePassage({ from: [0, -20], to: [0, -18.9], width: 50, height: 2.7, columns: 3.5, rows: [[0.3, 14]], jamb: 0.9, back });
+  const b = { ...hall, passages: [niche] };
+  assert.equal(passageRects(niche).at(-1)[1], passageFrame(niche).L, 'it ends at the wall, not past it');
+  const walls = passageWalls(niche, ringsOf(b));
+  assert.equal(walls.length, 3, 'two ends and a back');
+  const [ax, az, bx, bz, nx, nz, depth] = walls.at(-1);
+  assert.deepEqual([Math.abs(bx - ax), az, bz], [50, -18.9, -18.9]);
+  assert.ok(Math.abs(nx) < 1e-9 && nz === -1 && Math.abs(depth - 1.1) < 1e-9, 'it faces out, and says how deep the niche is');
+  assert.deepEqual(wallGaps(-30, -20, 30, -20, [niche]).map(([t0, t1, h, jamb]) => [Math.round(t0 * 60), Math.round(t1 * 60), h, jamb]), [[5, 55, 2.7, 0.9]]);
+  assert.deepEqual(wallGaps(-18, -8, 18, -8, [niche]), [], 'the courtyard wall behind it is whole');
+  const cols = passageColumns(niche);
+  assert.equal(cols.length, 14);
+  const c = new Collider([b], { circles: cols.map(([x, z]) => [x, z, 0.2]) });
+  const [x, z] = c.move(0, -24, 0, 12, RADIUS);
+  assert.ok(z <= -18.9 - RADIUS + 1e-6 && z > -20, `stopped at the glass (${x.toFixed(2)}, ${z.toFixed(2)})`);
+  assert.equal(c.inside(x, z), -1);
+  assert.ok(c.inside(0, -18) >= 0, 'the room behind it is indoors');
+});
+
 test('gaps in a wall leave the right solid pieces', () => {
   const g = wallGaps(-30, 20, 30, 20, hall.passages);
   assert.equal(g.length, 1);
@@ -161,6 +182,19 @@ test('processOverpass opens a building where OSM maps a building passage', () =>
   assert.ok(Math.hypot(...walk(c, [0, 27], [[0, 0]])) < 0.1);
 });
 
+test('a door mapped where a wall is set back moves to the wall behind, and a main one has no canopy', () => {
+  const back = { bay: 3, floors: [{ h: 2.7 }] };
+  const passages = [{ from: [0, 20], to: [0, 18.9], width: 40, height: 2.7, back }, { from: [30, 0], to: [18, 0], width: 6 }];
+  const doors = { ...raw, elements: [...raw.elements, { type: 'node', id: 8, tags: { entrance: 'main' }, ...geom([[10, 20]])[0] }, { type: 'node', id: 9, tags: { entrance: 'main' }, ...geom([[24, 3]])[0] }, { type: 'node', id: 10, tags: { entrance: 'main' }, ...geom([[-30, 5]])[0] }] };
+  const a = processOverpass(doors, { center, size: 200, overrides: { 'Test Hall': { passages } } });
+  const at = (x, z) => a.doors.find((d) => Math.hypot(d[0] - x, d[1] - z) < 0.2);
+  assert.deepEqual(at(10, 18.9)?.slice(2), [0, 1, 2], 'on the glass, facing out');
+  assert.equal(at(24, 3)?.[4], 2, 'under the ceiling of a passage');
+  assert.equal(at(-30, 5)?.[4], 1, 'an ordinary main entrance keeps its canopy');
+  assert.equal(a.stats.passages, 1, 'only ways through are counted');
+  assert.equal(a.barriers.length, 1, 'a niche does not open the hedge in front of it');
+});
+
 test('a place file can set the passages itself, for paths OSM does not tag', () => {
   const passages = [{ from: [30, 0], to: [18, 0], width: 6, height: 2.9, note: 'guess' }];
   const a = processOverpass(raw, { center, size: 200, overrides: { 'Test Hall': { passages } } });
@@ -181,11 +215,13 @@ test('Hopkins, Snyder, Scott and Weston: in through each opening and out through
     assert.ok(b.passages?.length >= 2, `${name} has openings on two sides`);
     const hole = pairs(b.holes[0]);
     const mid = [0, 1].map((k) => hole.reduce((s, q) => s + q[k], 0) / hole.length);
-    // Just outside and just inside each opening, on its centre line.
-    const mouths = b.passages.map((p) => {
-      const L = Math.hypot(p.b[0] - p.a[0], p.b[1] - p.a[1]), d = [(p.b[0] - p.a[0]) / L, (p.b[1] - p.a[1]) / L];
-      return { out: [p.a[0] - d[0] * 3, p.a[1] - d[1] * 3], in: [p.b[0] + d[0] * 3, p.b[1] + d[1] * 3] };
+    // Just outside and just inside each opening: on its centre line, or beside a column standing there.
+    const mouths = b.passages.filter((p) => !p.back).map((p) => {
+      const F = passageFrame(p);
+      const s = passageColumns(p).some((q) => Math.abs(F.local(...q)[1]) < 0.3) ? p.col / 2 : 0;
+      return { out: F.at(-3, s), in: F.at(F.L + 3, s) };
     });
+    assert.equal(mouths.length, 3, `${name} is open on three sides`);
     for (const m of mouths)
       for (const o of mouths) {
         if (m === o) continue;

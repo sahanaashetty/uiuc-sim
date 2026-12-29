@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { facingEdge, FEATURES } from '../src/scene/features.js';
 import { GeoBuilder } from '../src/scene/geo.js';
 import { simplifyClosed } from '../src/scene/buildings.js';
+import { Collider } from '../src/collision.js';
 
 // x east, z south: a 40 x 20 rectangle, in both windings.
 const ccw = [[0, 0], [40, 0], [40, 20], [0, 20]];
@@ -78,4 +79,28 @@ test('storefront features: a steel portal, a roof-deck pergola and a balcony col
   assert.equal(col.circles.length, 0, 'overhead only: nothing to bump into');
   const one = build({ type: 'balconies', side: 'S', at: [20, 20], n: 1 });
   assert.equal(col.tris, one.tris * 3, 'one slab and railing per floor');
+});
+
+test('a high flight of steps blocks the way, since the ground is flat; a low one does not', () => {
+  const build = (spec) => {
+    const ctx = { plain: new GeoBuilder(), circles: [], segments: [], alignYaw: () => 0, trim: new THREE.Color(0.8, 0.8, 0.8) };
+    FEATURES.steps(ctx, { side: 'S', at: [20, 20], w: 20, d: 4, stepWidth: 8, ...spec }, { outer: ccw });
+    return ctx;
+  };
+  assert.equal(build({ h: 0.9 }).segments.length, 0);
+  const high = build({ h: 3 });
+  const c = new Collider([], { segments: high.segments });
+  const [, z] = c.move(20, 40, 0, -19, 0.35);
+  assert.ok(z > 24, `stopped on the flight, in front of the platform (${z.toFixed(1)})`);
+  assert.ok(c.move(27, 40, 0, -19, 0.35)[1] > 24, 'and beside the flight at the platform');
+  assert.ok(build({ h: 3, rails: 3 }).plain.triangles > high.plain.triangles, 'handrails are extra');
+});
+
+test('a brick penthouse is a chimney without pots', () => {
+  const tops = (pots) => {
+    const ctx = { plain: new GeoBuilder(), masonry: () => new GeoBuilder(), tintOf: () => new THREE.Color(1, 1, 1), style: 'brick', circles: [], alignYaw: () => 0, trim: new THREE.Color(1, 1, 1) };
+    FEATURES.chimneys(ctx, { at: [[5, 5]], w: 2.8, d: 2.8, h: 1.5, pots }, { outer: ccw, wallTop: 10, ridgeY: 10.5 });
+    return Math.max(...ctx.plain.pos.filter((_, i) => i % 3 === 1));
+  };
+  assert.ok(Math.abs(tops(0) - 12.28) < 1e-6 && tops(undefined) > 12.7);
 });

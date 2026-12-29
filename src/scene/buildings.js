@@ -193,7 +193,7 @@ export function withGlass(mat, { all = false, base = 0.16 } = {}) {
   return mat;
 }
 
-/** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles }. */
+/** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles, segments }. */
 export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
   const scale = quality === 'high' ? 2 : 1;
   const textures = makeFacadeTextures(anisotropy, scale, { look });
@@ -214,6 +214,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     panes: new GeoBuilder(), // modelled glass: vault windows, atriums
     roofs,
     circles: [],
+    segments: [], // what blocks the way in front of a wall, like a high flight of steps
     styleOf: {}, // building id -> its wall style and tint, for its passages
     specs,
     facade: (style) => (facadeB[style] ||= new GeoBuilder()),
@@ -234,7 +235,16 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     }).map((q) => toPairs(q.outer));
   };
   const ppm = quality === 'high' ? 40 : 20; // recipe texture resolution, px per metre
-  const recipeTextures = (key, lookName) => makeRecipeTextures(specs[key].recipe, { anisotropy, ppm, look: lookName, seed: specs[key].seed });
+  /** Textures for each recipe key. Recipes that differ only in how they fit a wall share one set. */
+  const recipeTextures = (keys, lookName) => {
+    const made = new Map();
+    return Object.fromEntries(keys.map((key) => {
+      const { ends, shortest, ...drawn } = specs[key].recipe;
+      const id = JSON.stringify(drawn);
+      if (!made.has(id)) made.set(id, makeRecipeTextures(drawn, { anisotropy, ppm, look: lookName, seed: specs[key].seed }));
+      return [key, made.get(id)];
+    }));
+  };
 
   const passages = area.buildings.flatMap((b) => b.passages || []);
   const isPart = new Set(area.parts); // a part is cut by its building's passages
@@ -250,7 +260,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   const inside = { walls: {}, plain: new GeoBuilder(), columns: new GeoBuilder(), lamps: new GeoBuilder() };
   for (const b of area.buildings) for (const p of b.passages || []) addPassage(b, p, B, inside);
   addDoors(area.doors || [], B.plain);
-  for (const key of Object.keys(specs)) if (specs[key].recipe && (facadeB[key] || masonryB[key])) textures[key] = recipeTextures(key, look);
+  Object.assign(textures, recipeTextures(Object.keys(specs).filter((key) => specs[key].recipe && (facadeB[key] || masonryB[key])), look));
 
   const group = new THREE.Group();
   group.name = 'buildings';
@@ -329,6 +339,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     group,
     triangles,
     circles: B.circles,
+    segments: B.segments,
     setPalette,
     setNight(night) {
       for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
@@ -342,7 +353,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
       current = next;
       const used = new Set([...Object.keys(facadeMats), ...Object.keys(masonryMats)]);
       const tex = makeFacadeTextures(anisotropy, scale, { look: next, only: used });
-      for (const key of used) if (specs[key]?.recipe) tex[key] = recipeTextures(key, next);
+      Object.assign(tex, recipeTextures([...used].filter((key) => specs[key]?.recipe), next));
       for (const [style, t] of Object.entries(tex)) {
         if (facadeMats[style]) {
           facadeMats[style].map.dispose();
@@ -402,6 +413,12 @@ const openWall = (gb, gaps) => ({
   },
 });
 
+/** Openings in a wall, as fractions of the stretch of it from t0 to t1. */
+function gapsWithin(gaps, t0, t1) {
+  const f = (t) => Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+  return gaps.map(([a, b, ...rest]) => [f(a), f(b), ...rest]).filter(([a, b]) => b - a > 1e-6);
+}
+
 /** The inside of a passage: side walls in the building's masonry, ceiling, lights, paving and columns. */
 function addPassage(b, p, B, inside) {
   const rings = [b.outer, ...(b.holes || [])].map(toPairs);
@@ -412,25 +429,35 @@ function addPassage(b, p, B, inside) {
   const sp = B.specs[key];
   const [su, sv] = sp.recipe ? [1 / (sp.bay * recipeBays(sp.recipe)), 1 / recipeHeight(sp.recipe)] : [1 / (sp.bay * BAYS), 1 / (sp.floor * FLOORS)];
   const shade = tint.clone().multiplyScalar(0.82); // indoors: less sky than a wall outside
-  for (const [ax, az, bx, bz, nx, nz] of passageWalls(p, rings)) {
+  for (const [ax, az, bx, bz, nx, nz, back] of passageWalls(p, rings)) {
+    if (back) {
+      // A niche's back wall has a facade of its own, in the shade of the floors above.
+      const st = B.recipe(hashString(JSON.stringify(p.back)), p.back);
+      const bays = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / B.specs[st].bay));
+      B.facade(st).wall([ax, az], [bx, bz], 0, p.h, col('#d8d8d8'), [nx, nz], 0, bays / recipeBays(p.back), 0, 1);
+      continue;
+    }
     walls.wall([ax, az], [bx, bz], 0, p.h, shade, [nx, nz], 0, Math.hypot(bx - ax, bz - az) * su, 0, p.h * sv);
   }
-  const ceil = col('#dedbd2'), pave = col('#a7a298');
+  const ceil = col('#dedbd2').multiplyScalar(1.7), pave = col('#a7a298'); // the ceiling catches light off the paving
   for (const q of passageFloor(p, rings)) {
     const at = (y) => q.map(([x, z]) => [x, y, z]);
     inside.plain.quad(...at(p.h), ceil, [0, -1, 0]);
     inside.plain.quad(...at(0.035), pave, [0, 1, 0]);
   }
   const F = passageFrame(p);
-  const yaw = Math.atan2(-F.d[1], F.d[0]);
-  const n = Math.max(1, Math.round(F.L / 4));
+  // Lights run through a passage, or along a niche.
+  const run = p.back ? F.n : F.d, length = p.back ? p.w : F.L;
+  const yaw = Math.atan2(-run[1], run[0]);
+  const n = Math.max(1, Math.round(length / (p.back ? 7 : 4)));
   for (let i = 0; i < n; i++) {
-    const [x, z] = F.at(((i + 0.5) / n) * F.L, 0);
+    const t = ((i + 0.5) / n) * length;
+    const [x, z] = p.back ? F.at(F.L / 2, t - length / 2) : F.at(t, 0);
     inside.lamps.box(x, p.h - 0.07, z, 1.2, 0.07, 0.26, yaw, col('#ece8dc'), true);
   }
   for (const [x, z] of passageColumns(p)) {
-    inside.columns.cylinder(x, 0, z, 0.24, 0.24, p.h, 14, col('#b5afa3'), false);
-    B.circles.push([x, z, 0.26]);
+    inside.columns.cylinder(x, 0, z, 0.18, 0.18, p.h, 14, col('#a59c91'), false);
+    B.circles.push([x, z, 0.2]);
   }
 }
 
@@ -508,7 +535,7 @@ function addBuilding(b, B, passages = []) {
   const baseH = look.base && !recipe && wallH > 6 ? Math.min(look.base.h ?? 4.4, wallH - 3) : 0;
   const baseStyle = baseH ? (FACADES[look.base.wall] ? look.base.wall : 'rubble') : null;
   let gaps = []; // passage openings in the footprint edge being drawn
-  const cut = (gb) => (gaps.length ? openWall(gb, gaps) : gb);
+  const cut = (gb, open = gaps) => (open.length ? openWall(gb, open) : gb);
   const facadeOf = (st) => cut(b.canopy ? plain : B.facade(st));
   const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
   const pitchedB = look.roofMaterial === 'metal' ? roofs.metal : roofs.pitched;
@@ -543,6 +570,7 @@ function addBuilding(b, B, passages = []) {
   const facadeWall = (st, p, q, y0, y1, n, tintC = tint, vf = v, acc = null) => {
     const sp = specs[st];
     const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (sp.recipe && (sp.recipe.ends != null || sp.recipe.shortest)) return fittedWall(st, p, q, y0, y1, n, tintC, vf);
     if (sp.continuous && acc != null) {
       const k = 1 / (sp.bay * BAYS);
       facadeOf(st).wall(p, q, y0, y1, tintC, n, acc * k, (acc + len) * k, vf(y0), vf(y1));
@@ -557,6 +585,54 @@ function addBuilding(b, B, passages = []) {
       const nb = sp.recipe ? recipeBays(sp.recipe) : BAYS; // bays in the texture
       const u0 = Math.round(uOff * nb) / nb;
       facadeOf(st).wall(p, q, y0, y1, tintC, n, u0, u0 + bays / nb, vf(y0), vf(y1));
+    }
+  };
+
+  /**
+   * Wall for a recipe with `ends` or `shortest`: windows at the recipe's own bay width in the middle and
+   * bare masonry either side, or all the way along a wall too short for them.
+   */
+  const fittedWall = (st, p, q, y0, y1, n, tintC, vf) => {
+    const { bay, recipe: R } = specs[st];
+    const nb = recipeBays(R);
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    // A wall a hair short of another bay still gets it, slightly squeezed.
+    const bays = len < (R.shortest || 0) ? 0 : Math.max(0, Math.floor((len - 2 * (R.ends || 0)) / bay + 0.15));
+    const end = Math.max(0, len - bays * bay) / 2 / len;
+    const at = (t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    const su = len / (bay * nb), sv = 1 / recipeHeight(R);
+    const bare = (t0, t1) => t1 - t0 > 1e-6 && cut(B.masonry(st), gapsWithin(gaps, t0, t1)).wall(at(t0), at(t1), y0, y1, tintC, n, t0 * su, t1 * su, (y0 - min) * sv, (y1 - min) * sv);
+    if (!bays) return bare(0, 1);
+    bare(0, end);
+    bare(1 - end, 1);
+    const first = Math.round(uOff * nb);
+    const a = at(end), c = at(1 - end), open = gapsWithin(gaps, end, 1 - end);
+    cut(B.facade(st), open).wall(a, c, y0, y1, tintC, n, first / nb, (first + bays) / nb, vf(y0), vf(y1));
+    wallUnits(R, a, c, n, first, bays, open);
+  };
+  /** The boxes standing out of a wall in each bay (a recipe floor's `units`), e.g. air conditioners in the windows. */
+  const wallUnits = (R, p, q, n, first, bays, open) => {
+    const ky = recipeH / recipeHeight(R), nb = recipeBays(R);
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const yaw = Math.atan2(-(q[1] - p[1]), q[0] - p[0]);
+    let floorY = recipeY0;
+    for (const f of R.floors) {
+      for (const u of f.units || []) {
+        const y = floorY + (u.sill ?? 0) * ky, d = u.d ?? 0.35;
+        for (let k = 0; k < bays; k++) {
+          if (u.only && !u.only.includes((first + k) % nb)) continue;
+          const t = ((k + 0.5) / bays) + (u.offset ?? 0) / len;
+          if (open.some(([t0, t1, h]) => t > t0 && t < t1 && y < h)) continue;
+          const at = (out) => [p[0] + (q[0] - p[0]) * t + n[0] * out, p[1] + (q[1] - p[1]) * t + n[1] * out];
+          const [x, z] = at(d / 2);
+          plain.box(x, y, z, u.w, u.h, d, yaw, col(u.color || '#e9e9e6'), true);
+          if (u.grille) {
+            const [gx, gz] = at(d);
+            plain.box(gx, y + u.h * 0.16, gz, u.w * 0.72, u.h * 0.62, 0.02, yaw, col(u.grille));
+          }
+        }
+      }
+      floorY += (f.h ?? 3.6) * ky;
     }
   };
 
@@ -597,6 +673,14 @@ function addBuilding(b, B, passages = []) {
         else {
           const st = styleFor(n, ri > 0);
           facadeWall(st, p, q, y0, corniceY, n, st === style ? tint : neutral, vFor(st), acc);
+          // Bare piers either side of a passage's opening, over whatever windows the wall has there.
+          for (const [t0, t1, h, jamb] of gaps) {
+            if (!jamb || !specs[st].recipe) continue;
+            const w = jamb / len, su = len / (specs[st].bay * recipeBays(specs[st].recipe)), sv = 1 / recipeHeight(specs[st].recipe);
+            const at = (t) => [p[0] + (q[0] - p[0]) * t + n[0] * 0.04, p[1] + (q[1] - p[1]) * t + n[1] * 0.04];
+            for (const [a, c] of [[Math.max(0, t0 - w), t0], [t1, Math.min(1, t1 + w)]])
+              if (c - a > 1e-6) B.masonry(st).wall(at(a), at(c), y0, h, st === style ? tint : neutral, n, a * su, c * su, (y0 - min) * sv, (h - min) * sv);
+          }
         }
         acc += len;
       }
@@ -611,10 +695,11 @@ function addBuilding(b, B, passages = []) {
       // Deep projecting eave (e.g. a copper cornice) over a flat roof.
       const ov = look.eave.overhang ?? 1.2;
       const eh = look.eave.h ?? 0.45;
+      const eb = look.eave.band ?? 0.7; // the frieze under it
       const ec = col(look.eave.color || trim);
       const outs = rings.map((ring, ri) => offsetRing(ring, ov, ri > 0));
       if (outs.every(Boolean)) {
-        band(plain, rings, wallTop - 0.7, 0.7, 0.05, trim);
+        if (eb > 0) band(plain, rings, wallTop - eb, eb, 0.05, trim);
         rings.forEach((ring, ri) => {
           const o = outs[ri];
           const normals = edgeNormals(ring, ri > 0);
@@ -725,6 +810,7 @@ function addBuilding(b, B, passages = []) {
     panes: B.panes,
     roofs: pitchedB === roofs.pitched ? roofs : { ...roofs, pitched: pitchedB },
     circles: B.circles,
+    segments: B.segments,
     masonry: B.masonry,
     style,
     trim,
@@ -922,8 +1008,9 @@ function addDoors(doors, plain) {
   const glassC = col('#33424c');
   const step = col('#bcb3a2');
   for (const [x, z, nx, nz, main] of doors) {
-    const w = main ? 2.4 : 1.25;
-    const h = main ? 2.9 : 2.35;
+    const low = main === 2; // under a passage's ceiling: double doors, with no canopy or step
+    const w = low ? 2.05 : main ? 2.4 : 1.25;
+    const h = low ? 2.15 : main ? 2.9 : 2.35;
     const tx = -nz, tz = nx; // along the wall
     const yaw = Math.atan2(-tz, tx);
     const at = (along, out) => [x + tx * along + nx * out, z + tz * along + nz * out];
@@ -936,9 +1023,10 @@ function addDoors(doors, plain) {
     [px, pz] = at(0, 0.03);
     plain.box(px, 0, pz, w, h, 0.06, yaw, main ? glassC : wood);
     if (main) {
-      plain.box(px, h + 0.24, pz, w, 0.55, 0.06, yaw, glassC);
+      if (!low) plain.box(px, h + 0.24, pz, w, 0.55, 0.06, yaw, glassC);
       [px, pz] = at(0, 0.05);
       plain.box(px, 0, pz, 0.08, h, 0.08, yaw, frame);
+      if (low) continue;
       [px, pz] = at(0, 0.75);
       plain.box(px, h + 0.95, pz, w + 1.3, 0.2, 1.5, yaw, frame.clone().multiplyScalar(0.9), true);
     }

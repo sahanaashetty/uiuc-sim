@@ -82,7 +82,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   const world = {
     group,
     pick,
-    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments, ...shops.segments] },
+    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments, ...shops.segments, ...buildings.segments] },
     get triangles() {
       const blobs = style?.foliage === 'blobs' ? treeLayer.blobTriangles : 0;
       return baseTriangles + blobs + (grass?.mesh.visible ? grass.blades * 2 : 0);
