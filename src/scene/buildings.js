@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, maxInset, rng, hashString, wallSpans,
+  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, standProud, wallsOf, maxInset, rng, hashString, wallSpans,
 } from './geo.js';
 import {
   FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
@@ -233,6 +233,12 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
       const box = boxOf(q.outer);
       return box[0] < x1 && box[2] > x0 && box[1] < z1 && box[3] > z0;
     }).map((q) => toPairs(q.outer));
+  };
+  // Walls of the visible outlines around a part.
+  B.outlineWalls = (b) => {
+    const [x0, z0, x1, z1] = boxOf(b.outer);
+    const near = (box) => box[0] < x1 + 1 && box[2] > x0 - 1 && box[1] < z1 + 1 && box[3] > z0 - 1;
+    return area.buildings.filter((q) => !q.hasParts && near(boxOf(q.outer))).flatMap((q) => wallsOf([q.outer, ...(q.holes || [])].map(toPairs)));
   };
   const ppm = quality === 'high' ? 40 : 20; // recipe texture resolution, px per metre
   /** Textures for each recipe key. Recipes that differ only in how they fit a wall share one set. */
@@ -483,9 +489,10 @@ function addBuilding(b, B, passages = []) {
   let outer = toPairs(b.outer);
   let holes = (b.holes || []).map(toPairs);
   if (b.over) {
-    // Parts drawn over a visible outline sit a few cm outside it so faces don't flicker.
-    outer = offsetRing(outer, 0.06) || outer;
-    holes = holes.map((h) => offsetRing(h, 0.06, true) || h);
+    // Parts drawn over a visible outline sit a few cm outside its walls so faces don't flicker.
+    const walls = B.outlineWalls(b);
+    outer = standProud(outer, walls, 0.06);
+    holes = holes.map((h) => standProud(h, walls, 0.06, true));
   }
   const rings = [outer, ...holes];
   const area = Math.abs(signedArea(outer)) - holes.reduce((s, h) => s + Math.abs(signedArea(h)), 0);
@@ -642,7 +649,7 @@ function addBuilding(b, B, passages = []) {
           const [x, z] = at(d / 2);
           plain.box(x, y, z, u.w, u.h, d, yaw, col(u.color || '#e9e9e6'), true);
           if (u.grille) {
-            const [gx, gz] = at(d);
+            const [gx, gz] = at(d + 0.02); // far enough out to stay in front of the unit from across campus
             plain.box(gx, y + u.h * 0.16, gz, u.w * 0.72, u.h * 0.62, 0.02, yaw, col(u.grille));
           }
         }

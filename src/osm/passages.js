@@ -68,7 +68,7 @@ export function wallGaps(ax, az, bx, bz, passages) {
 /** Narrows [t0, t1] to where lo <= o + t * d <= hi, or null. */
 function clip(o, d, lo, hi, range) {
   if (!range) return null;
-  if (Math.abs(d) < 1e-9) return o > lo && o < hi ? range : null;
+  if (Math.abs(d) < 1e-9) return o > lo + 1e-3 && o < hi - 1e-3 ? range : null; // a wall along the edge stays
   let a = (lo - o) / d, b = (hi - o) / d;
   if (a > b) [a, b] = [b, a];
   const t0 = Math.max(a, range[0]), t1 = Math.min(b, range[1]);
@@ -99,7 +99,7 @@ export function passageWalls(p, rings) {
   const add = (u0, s0, u1, s1, nu, ns, ...rest) => {
     const a = F.at(u0, s0), b = F.at(u1, s1);
     const n = [F.d[0] * nu + F.n[0] * ns, F.d[1] * nu + F.n[1] * ns];
-    for (const [t0, t1] of insideSpans(a, b, rings)) {
+    for (const [t0, t1] of insideSpans(a, b, rings, n)) {
       const q = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
       out.push([...q(t0), ...q(t1), ...n, ...rest]);
     }
@@ -150,9 +150,11 @@ export function passageColumns(p) {
   return out;
 }
 
-function insideSpans(a, b, rings) {
+/** The stretches [t0, t1] of a-b inside the building. With a normal `n`, only where it is indoors on that side too, so not along an outside wall. */
+function insideSpans(a, b, rings, n = null) {
   const ts = [0, 1];
   const dx = b[0] - a[0], dz = b[1] - a[1];
+  const indoors = (x, z) => rings.reduce((c, r) => c !== inRing(x, z, r), false);
   for (const ring of rings)
     for (let i = 0; i < ring.length; i++) {
       const [cx, cz] = ring[i], [ex, ez] = ring[(i + 1) % ring.length];
@@ -161,14 +163,15 @@ function insideSpans(a, b, rings) {
       if (Math.abs(den) < 1e-9) continue;
       const t = ((cx - a[0]) * fz - (cz - a[1]) * fx) / den;
       const v = ((cx - a[0]) * dz - (cz - a[1]) * dx) / den;
-      if (t > 0 && t < 1 && v >= 0 && v <= 1) ts.push(t);
+      if (t > 0 && t < 1 && v >= -1e-6 && v <= 1 + 1e-6) ts.push(t);
     }
   ts.sort((p, q) => p - q);
   const out = [];
   for (let i = 0; i + 1 < ts.length; i++) {
     if (ts[i + 1] - ts[i] < 1e-6) continue;
     const m = (ts[i] + ts[i + 1]) / 2;
-    if (rings.reduce((c, r) => c !== inRing(a[0] + dx * m, a[1] + dz * m, r), false)) {
+    const x = a[0] + dx * m, z = a[1] + dz * m;
+    if (indoors(x, z) && (!n || indoors(x + n[0] * 0.05, z + n[1] * 0.05))) {
       const last = out[out.length - 1];
       if (last && ts[i] - last[1] < 1e-6) last[1] = ts[i + 1];
       else out.push([ts[i], ts[i + 1]]);

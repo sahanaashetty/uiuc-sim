@@ -95,6 +95,16 @@ test('an opening is closed at its edges: side walls start exactly where the outs
   }
 });
 
+test('a porch as wide as the space between two wings leaves the wings\' own walls alone', () => {
+  // The wings run 10 m out from the wall the porch is in, at x = -10 and x = 10.
+  const b = { h: 12, outer: [-30, 0, 30, 0, 30, 30, 10, 30, 10, 20, -10, 20, -10, 30, -30, 30], passages: [bakePassage({ from: [0, 20], to: [0, 0], width: 4, porch: { width: 20, depth: 5 } })] };
+  const walls = b.passages.flatMap((p) => passageWalls(p, ringsOf(b)));
+  assert.equal(walls.length, 6, 'both sides of the porch and of the passage, and the steps between them');
+  for (const [ax, az, bx, bz] of walls) assert.ok(Math.max(az, bz) <= 20 + 1e-6, `a passage wall runs on outdoors, along the wing: ${[ax, az, bx, bz]}`);
+  assert.deepEqual(wallGaps(10, 30, 10, 20, b.passages), [], 'the wing keeps its wall');
+  assert.ok(new Collider([b]).inside(11, 21) >= 0 && new Collider([b]).inside(9, 19) === -1);
+});
+
 test('ceiling and paving cover the passage and nothing outside the walls', () => {
   const area = (q) => Math.abs(q.reduce((s, [x, z], i) => s + x * q[(i + 1) % 4][1] - q[(i + 1) % 4][0] * z, 0)) / 2;
   const [south, east] = hall.passages.map((p) => passageFloor(p, ringsOf(hall)).reduce((s, q) => s + area(q), 0));

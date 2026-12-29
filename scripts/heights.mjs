@@ -206,7 +206,8 @@ function massing(cells, x0, z0, x1, z1) {
 }
 
 const elements = raw.elements.filter((e) => e.tags && (e.tags.building || e.tags['building:part']) && e.type !== 'node');
-const partRings = elements.filter((e) => e.tags['building:part']).flatMap((e) => ringsOf(e).outer);
+const baseOf = (t) => parseFloat(t.min_height) || (parseFloat(t['building:min_level']) || 0) * 3.5;
+const partRings = elements.filter((e) => e.tags['building:part']).flatMap((e) => ringsOf(e).outer.map((ring) => ({ ring, base: baseOf(e.tags) })));
 const out = {};
 let low = 0, small = 0;
 for (const el of elements) {
@@ -216,21 +217,22 @@ for (const el of elements) {
   const isPart = !!el.tags['building:part'];
   const xs = all.map((p) => p[0]), zs = all.map((p) => p[1]);
   const [x0, x1, z0, z1] = [Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs)];
-  const near = isPart ? [] : partRings.filter((r) => r.some(([x, z]) => x > x0 - 1 && x < x1 + 1 && z > z0 - 1 && z < z1 + 1));
+  // Parts are measured on their own, so what stands on something is left out of it: a podium is read where its tower isn't.
+  const near = partRings.filter(({ ring, base }) => (!isPart || base > baseOf(el.tags)) && ring.some(([x, z]) => x > x0 - 1 && x < x1 + 1 && z > z0 - 1 && z < z1 + 1)).map(({ ring }) => ring);
   // Stay clear of the walls: the map and the LiDAR can disagree by a metre or two.
   const cells = new Map();
-  let vals = [], slopes = [], smooth = 0;
+  let vals = [], slopes = [], smooth = 0, under = 0;
   for (const pad of [2, 1]) {
     vals = [];
     cells.clear();
     slopes = [];
-    smooth = 0;
+    smooth = under = 0;
     for (let j = Math.max(0, Math.floor((z0 - Z0) / PZ)); j <= Math.min(H - 1, (z1 - Z0) / PZ); j++)
       for (let i = Math.max(0, Math.floor((x0 - X0) / PX)); i <= Math.min(W - 1, (x1 - X0) / PX); i++) {
         const x = X0 + (i + 0.5) * PX, z = Z0 + (j + 0.5) * PZ;
         if (!outer.some((r) => inRing(x, z, r) && edgeDist(x, z, r) > pad)) continue;
         if (inner.some((r) => inRing(x, z, r) || edgeDist(x, z, r) < pad)) continue;
-        if (near.some((r) => inRing(x, z, r))) continue; // parts are measured on their own
+        if (near.some((r) => inRing(x, z, r))) { under++; continue; }
         const v = (dsm[j * W + i] - dtm[j * W + i]) * FT;
         if (!(Number.isFinite(v) && v > -5 && v < 150)) continue;
         vals.push(v);
@@ -247,7 +249,7 @@ for (const el of elements) {
       }
     if (vals.length >= 40) break;
   }
-  if (vals.length < 12) { small++; continue; }
+  if (vals.length < 12 || (isPart && under > 4 * vals.length)) { small++; continue; } // a sliver round a tower shows the tower
   vals.sort((a, b) => a - b);
   const at = (f) => vals[Math.min(vals.length - 1, Math.floor(f * vals.length))];
   if (at(0.5) < 2.2) { low++; continue; } // bare ground in 2020: built since, or a canopy the LiDAR missed
@@ -264,4 +266,4 @@ await writeFile(
   file,
   `{\n"source": "Illinois Height Modernization Program (ILHMP), Illinois State Geological Survey: Champaign County DSM minus DTM, 2020. Written by scripts/heights.mjs; do not edit by hand.",\n"heights": {\n${keys.map((k) => `"${k}": ${JSON.stringify(out[k])}`).join(',\n')}\n}\n}\n`,
 );
-console.log(`wrote ${file}: ${keys.length} of ${elements.length} buildings and parts measured, ${low} not standing in 2020, ${small} too small`);
+console.log(`wrote ${file}: ${keys.length} of ${elements.length} buildings and parts measured, ${low} not standing in 2020, ${small} too small or covered`);

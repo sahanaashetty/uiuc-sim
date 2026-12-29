@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { areaBboxes, areaBounds, areaWindows, buildingHeights, makeProjection, overpassQuery, placeOptions, placeSign, processOverpass, rectOfBbox } from '../src/osm/process.js';
 import { bikeLanes, fillWall, furnishStreet, outsideCircles, roadJunctions, trimCrossings } from '../src/osm/streets.js';
-import { GeoBuilder, edgeDistance, signedArea } from '../src/scene/geo.js';
+import { GeoBuilder, edgeDistance, pointInRing, signedArea, standProud, toPairs, wallsOf } from '../src/scene/geo.js';
 import { addGable, addVault, arcHeight, fitsVault, segmentalArc, vaultFrame } from '../src/scene/vault.js';
 
 const json = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), 'utf8'));
@@ -103,6 +103,64 @@ test('parts from a place file always replace the outline, however little of it t
   assert.equal(a.buildings[0].hasParts, 1, 'the 20 m block is not drawn as well');
   assert.deepEqual(a.parts.map((p) => [p.h, p.min]), [[8, undefined], [25, 3]], 'and they keep their own heights');
   assert.ok(a.parts.every((p) => !('own' in p)), 'the marker stays out of the baked file');
+});
+
+test('halls mapped twice, each on its own and as one group, are drawn once', () => {
+  const way = (id, ring, tags) => ({ type: 'way', id, tags, geometry: [...ring, ring[0]].map(ll) });
+  const blocks = [way(1, sq(-40, 0, -10, 10), { building: 'dormitory', name: 'North Hall' }), way(2, sq(-10, 0, 10, 10), { building: 'yes' }), way(3, sq(30, 0, 50, 10), { building: 'no' })];
+  const group = (members) => ({ type: 'relation', id: 9, tags: { type: 'multipolygon', building: 'dormitory', name: 'The Halls' }, members: members.map(([w, role]) => ({ type: 'way', ref: w.id, role, geometry: w.geometry })) });
+  const run = (elements) => processOverpass({ elements }, { center: at0, size: 200 }).buildings.map((b) => [b.id, b.name]).sort();
+  const [a, b, c] = blocks;
+  assert.deepEqual(run([a, b, group([[a, 'outer'], [b, 'outer'], [c, 'outer']])]), [['relation/9', 'The Halls'], ['way/1', 'North Hall'], ['way/2', 'The Halls']], 'a nameless block goes by the group; a block that is no building itself is still the group\'s');
+  const court = way(4, sq(-30, 3, -20, 7), {});
+  const withCourt = processOverpass({ elements: [group([[a, 'outer'], [court, 'inner']])] }, { center: at0, size: 200 }).buildings;
+  assert.equal(withCourt[0].holes.length, 1, 'a group is still drawn for its courtyards');
+});
+
+test('no two blocks have a wall or a flat roof in one plane, where they would flicker', () => {
+  const blocks = [...area.buildings.filter((b) => !b.hasParts), ...area.parts].filter((b) => !b.roofOnly).map((b) => {
+    let rings = [b.outer, ...(b.holes || [])].map(toPairs);
+    const xs = rings[0].map((p) => p[0]), zs = rings[0].map((p) => p[1]);
+    const box = [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)];
+    const roof = b.look?.roof || b.roof || 'flat';
+    return { b, rings, box, lo: b.min || 0, hi: b.look?.wallTop ?? b.eave ?? b.h, flat: roof === 'flat' };
+  });
+  const touching = (p, q) => p.box[0] < q.box[2] + 0.1 && p.box[2] > q.box[0] - 0.1 && p.box[1] < q.box[3] + 0.1 && p.box[3] > q.box[1] - 0.1;
+  for (const p of blocks) p.walls = wallsOf(p.rings);
+  // As drawn: parts over an outline stand a little outside it.
+  const outlines = blocks.filter((p) => area.buildings.includes(p.b));
+  for (const p of blocks) if (p.b.over) p.walls = wallsOf(p.rings.map((r, i) => standProud(r, outlines.filter((q) => touching(p, q)).flatMap((q) => wallsOf([q.b.outer, ...(q.b.holes || [])].map(toPairs))), 0.06, i > 0)));
+  const together = ([a, b, n], [c, d, m]) => {
+    if (n[0] * m[0] + n[1] * m[1] < 0.9995) return false;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]), t = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
+    const along = (p) => (p[0] - a[0]) * t[0] + (p[1] - a[1]) * t[1], out = (p) => (p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1];
+    const [uc, ud] = [along(c), along(d)], lo = Math.max(0, Math.min(uc, ud)), hi = Math.min(len, Math.max(uc, ud));
+    if (hi - lo < 0.3) return false;
+    const [e, f] = [lo, hi].map((u) => out(c) + ((out(d) - out(c)) * (u - uc)) / (ud - uc));
+    return Math.min(Math.abs(e), Math.abs(f)) < 0.02 || e * f < 0;
+  };
+  const roofsMeet = (p, q) => {
+    const [x0, z0, x1, z1] = [Math.max(p.box[0], q.box[0]), Math.max(p.box[1], q.box[1]), Math.min(p.box[2], q.box[2]), Math.min(p.box[3], q.box[3])];
+    const on = (s, x, z) => s.rings.reduce((c, r) => c !== pointInRing(x, z, r), false);
+    let n = 0;
+    for (let x = x0 + 0.25; x < x1; x += 0.5) for (let z = z0 + 0.25; z < z1; z += 0.5) if (on(p, x, z) && on(q, x, z)) n++;
+    return n > 4; // a square metre
+  };
+  const found = [];
+  blocks.forEach((p, i) => {
+    for (const q of blocks.slice(i + 1)) {
+      if (!touching(p, q)) continue;
+      const names = `${p.b.name || p.b.id} and ${q.b.name || q.b.id}`;
+      if (Math.min(p.hi, q.hi) - Math.max(p.lo, q.lo) > 0.05 && p.walls.some((v) => q.walls.some((w) => together(v, w)))) found.push(`walls of ${names}`);
+      if (p.flat && q.flat && Math.abs(p.hi - q.hi) < 0.02 && roofsMeet(p, q)) found.push(`roofs of ${names}`);
+    }
+  });
+  assert.deepEqual(found, []);
+});
+
+test('a podium stops where the tower on it starts, whatever the survey saw from above', () => {
+  const [base, tower] = ['way/1336286386', 'way/1336915635'].map((id) => area.parts.find((p) => p.id === id)); // The Dean
+  assert.deepEqual([base.h, tower.min], [7, 7]);
 });
 
 test('a free-standing sign can face any compass bearing', () => {
