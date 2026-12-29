@@ -812,6 +812,7 @@ function addBuilding(b, B, passages = []) {
       for (let i = 0; i < h.length; i++) B.facade(style).wall(h[i], h[(i + 1) % h.length], wallTop - 0.1, ridgeY, tint, nh[i], PLAIN_U[0], PLAIN_U[1], ...plainV(style, wallTop, ridgeY));
     });
     if (roofRing !== outer && !courts.length) roofs.flat.cap(rings, wallTop - 0.12, roofC.clone().multiplyScalar(0.7)); // under the simplified roof
+    if (roofRing !== outer) plain.cap([roofRing, ...holes], wallTop - 0.05, trim.clone().multiplyScalar(0.75), false); // its underside, where it runs over a recess in the wall
     if (eave !== roofRing) addSoffit(plain, roofRing, eave, wallTop - 0.05, trim);
     if (look.dormers) dormers(plain, eave, normals, wallTop - 0.05, roofH + 0.05, inset.d + 0.35, look.dormers, roofC);
   }
