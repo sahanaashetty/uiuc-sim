@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, standProud, wallsOf, maxInset, rng, hashString,
+  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, standProud, wallsOf, maxInset, rng, hashString, wallSpans,
 } from './geo.js';
 import {
   FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
@@ -193,7 +193,7 @@ export function withGlass(mat, { all = false, base = 0.16 } = {}) {
   return mat;
 }
 
-/** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles, segments }. */
+/** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles, segments, lamps }. */
 export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
   const scale = quality === 'high' ? 2 : 1;
   const textures = makeFacadeTextures(anisotropy, scale, { look });
@@ -263,7 +263,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     }
   }
   // Passages through ground floors: masonry side walls, a ceiling with lights, paving and columns.
-  const inside = { walls: {}, plain: new GeoBuilder(), columns: new GeoBuilder(), lamps: new GeoBuilder() };
+  const inside = { walls: {}, plain: new GeoBuilder(), columns: new GeoBuilder(), lamps: new GeoBuilder(), lights: [] };
   for (const b of area.buildings) for (const p of b.passages || []) addPassage(b, p, B, inside);
   addDoors(area.doors || [], B.plain);
   Object.assign(textures, recipeTextures(Object.keys(specs).filter((key) => specs[key].recipe && (facadeB[key] || masonryB[key])), look));
@@ -273,20 +273,31 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   let triangles = B.plain.triangles;
   const facadeMats = {};
   const masonryMats = {};
+  // Painterly paints walls by their corners and tops (painterly.js, MASONRY_GLSL).
+  const walls = [...Object.values(facadeB), ...Object.values(masonryB)];
+  const spans = wallSpans(walls);
+  const wallMesh = (gb, mat, name) => {
+    const m = gb.mesh(mat, { name });
+    m?.geometry.setAttribute('wall', new THREE.BufferAttribute(spans[walls.indexOf(gb)], 3));
+    return m;
+  };
   for (const [style, gb] of Object.entries(facadeB)) {
     const t = textures[style];
     const mat = new THREE.MeshLambertMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true });
     withGlass(mat, { base: style === 'glass' || style === 'curtain' || specs[style].recipe?.mirror ? 0.34 : 0.16 });
+    mat.userData.masonry = FACADE_CLASS[style] !== 'glass';
+    mat.userData.litGlass = specs[style].recipe ? 'windows' : 'crossed';
     facadeMats[style] = mat;
     triangles += gb.triangles;
-    const m = gb.mesh(mat, { name: `facade-${style}` });
+    const m = wallMesh(gb, mat, `facade-${style}`);
     mat.userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
   for (const [style, gb] of Object.entries(masonryB)) {
     triangles += gb.triangles;
     masonryMats[style] = new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true });
-    const m = gb.mesh(masonryMats[style], { name: `masonry-${style}` });
+    masonryMats[style].userData.masonry = true;
+    const m = wallMesh(gb, masonryMats[style], `masonry-${style}`);
     masonryMats[style].userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
@@ -296,6 +307,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   if (pm) group.add(pm);
   triangles += B.panes.triangles;
   const paneMat = withGlass(new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x000000 }), { all: true, base: 0.26 });
+  paneMat.userData.litGlass = 'panes';
   const panes = B.panes.mesh(paneMat, { name: 'building-panes' });
   paneMat.userData.vAvg = meanVertexColor(panes?.geometry);
   if (panes) group.add(panes);
@@ -347,6 +359,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     triangles,
     circles: B.circles,
     segments: B.segments,
+    lamps: inside.lights, // passage lights: [x, y, z, reach (m)]
     setPalette,
     setNight(night) {
       for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
@@ -461,6 +474,7 @@ function addPassage(b, p, B, inside) {
     const t = ((i + 0.5) / n) * length;
     const [x, z] = p.back ? F.at(F.L / 2, t - length / 2) : F.at(t, 0);
     inside.lamps.box(x, p.h - 0.07, z, 1.2, 0.07, 0.26, yaw, col('#ece8dc'), true);
+    inside.lights.push([x, p.h - 0.1, z, 8]);
   }
   for (const [x, z] of passageColumns(p)) {
     inside.columns.cylinder(x, 0, z, 0.18, 0.18, p.h, 14, col('#a59c91'), false);

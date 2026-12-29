@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { makeNoiseTexture } from './textures.js';
 import { styleUniforms } from './styles.js';
+import { cloudPixels } from './clouds.js';
 import { CLEAR, overcastOf, fogDensityFor } from './weather.js';
 
 /** Direction toward the sun: afternoon light from the southwest, 45 degrees up. */
@@ -44,22 +45,29 @@ export const LOOKS = {
       sun: '#a9bcff', sunI: 0.6, shadow: 0.55, stars: 1, clouds: 0.3, night: 1, cloud: SOFT_CLOUDS, bakedShade: [0.85, 0.85, 0.85],
     },
   },
-  // A watercolour sky, strong haze, a warm sun and a teal sky light, so shade is teal by day,
-  // lavender at the golden hour and deep blue under the moon. With banded shading, full sun plus
-  // sky light adds up to white, so lit surfaces show the palette's colours as they are.
+  // A deep blue sky with sculpted cumulus (clouds.js), a warm sun and a blue sky light, so shade is
+  // blue-violet by day, lavender at the golden hour and deep blue under the moon. With banded
+  // shading, full sun plus sky light adds up to white, so lit surfaces show the palette's colours
+  // as they are. haze: what cloud bases sink into; leafSun, leafSky: the light on the sunny and
+  // shady sides of tree crowns (crowns.js).
   painterly: {
     toon: 1,
+    cumulus: true,
+    daySun: new THREE.Vector3(0.75, 0.42, -0.2).normalize(), // a morning sun, on the front of Foellinger
     day: {
-      zenith: '#3fa6d0', mid: '#8fd0e2', midAt: 0.45, horizon: '#d4f0f0', density: 0.0017, hemiSky: '#8fccff', hemiGround: '#a397e0', hemi: 2.51,
-      sun: '#ffd58b', sunI: 2.45, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: PAINTED,
+      zenith: '#2c7fd2', mid: '#68b9ec', midAt: 0.5, horizon: '#cfeaf2', density: 0.0013, hemiSky: '#8fbcff', hemiGround: '#a2a6d8', hemi: 2.35,
+      sun: '#ffdf9e', sunI: 2.75, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: { ...PAINTED, shade: '#a9c4ec', lit: '#fffaf0' },
+      haze: '#d6ecf4', leafSun: '#fff0c4', leafSky: '#bcd6ff',
     },
     golden: {
-      zenith: '#8ec5e0', mid: '#fde2b5', midAt: 0.32, horizon: '#f6b26b', density: 0.0019, hemiSky: '#b8adff', hemiGround: '#c9a0c8', hemi: 1.95,
-      sun: '#ffd84a', sunI: 2.6, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: { ...PAINTED, shade: '#d9a7b5', lit: '#ffe6c4' },
+      zenith: '#4a78c4', mid: '#c9b4d6', midAt: 0.46, horizon: '#ffc58a', density: 0.0016, hemiSky: '#9c9cf0', hemiGround: '#d09ab0', hemi: 1.85,
+      sun: '#ffb765', sunI: 3.0, shadow: 1, stars: 0, clouds: 1.1, night: 0, cloud: { ...PAINTED, shade: '#b08fc4', lit: '#ffdcae' },
+      haze: '#f7b79a', leafSun: '#ffa25e', leafSky: '#c08fd0',
     },
     night: {
       zenith: '#0f1e3a', horizon: '#2b3f6b', density: 0.0016, hemiSky: '#4c66b0', hemiGround: '#352f5c', hemi: 1.5,
-      sun: '#a8c2ff', sunI: 0.95, shadow: 0.8, stars: 1.4, clouds: 0.5, night: 1, cloud: { ...PAINTED, shade: '#3a4a7a' },
+      sun: '#a8c2ff', sunI: 0.95, shadow: 0.8, stars: 1.4, clouds: 0.5, night: 1, cloud: { ...PAINTED, shade: '#2f4478', lit: '#8fa8dc' },
+      haze: '#36507f', leafSun: '#5672b4', leafSky: '#2b3d78',
     },
     weather: {
       cloud: { day: ['#b9ccd6', '#e3ebee', '#aac3d3'], night: ['#1b2840', '#34476a', '#4b628c'] },
@@ -130,6 +138,10 @@ uniform float uCloudPainted;
 uniform vec3 uCloudShade;
 uniform vec3 uCloudLit;
 uniform float uSunVis;
+uniform sampler2D uPano;    // sculpted cumulus (clouds.js): normal, height in the cloud, coverage
+uniform float uPanoOn;
+uniform float uPanoIn;      // 0-1, fading in once they are built
+uniform vec3 uCloudHaze;
 varying vec3 vDir;
 
 float cloudNoise(vec2 uv) {
@@ -154,6 +166,7 @@ void main() {
   col = mix(col, uSunColor * 5.0, smoothstep(0.99935, 0.9996, sd) * day);
   col = mix(col, vec3(0.85, 0.88, 0.95), smoothstep(0.99975, 0.99982, sd) * uNight * uSunVis);
 
+  vec3 bare = col;
   if (d.y > 0.0) {
     // Clouds on a flat layer overhead, drifting slowly.
     vec2 uv = d.xz / (d.y + 0.1) * uCloudScale + vec2(uTime * 0.0035, uTime * 0.0012);
@@ -172,6 +185,32 @@ void main() {
       cloud *= 0.82 + 0.18 * smoothstep(0.45, 0.8, n);
       cloud += uSunColor * pow(sd, 5.0) * 0.3 * day;
       col = mix(col, cloud, c * 0.9);
+    }
+
+    if (uPanoOn > 0.5) {
+      // Painterly: high wisps combed by the wind, and cumulus around the horizon.
+      col = bare;
+      vec2 wv = d.xz / (d.y + 0.25);
+      float wisp = texture2D(uNoise, vec2(wv.x * 0.09 + wv.y * 0.05, wv.y * 0.42 - wv.x * 0.1) + 0.2).r * 0.6 + texture2D(uNoise, wv * vec2(0.5, 1.3)).r * 0.4;
+      col = mix(col, uCloudLit, 0.42 * smoothstep(0.52, 0.8, wisp) * smoothstep(0.12, 0.5, d.y));
+      vec2 pv = vec2(atan(d.x, -d.z) / 6.28318 + 0.5 + uTime * 0.00012, asin(d.y));
+      // Two scales of noise bend the lookup, so edges billow instead of showing round puffs.
+      vec2 wob = vec2(texture2D(uNoise, pv * vec2(14.0, 4.0)).r, texture2D(uNoise, pv * vec2(14.0, 4.0) + 0.5).r) - 0.5;
+      vec2 wob2 = vec2(texture2D(uNoise, pv * vec2(48.0, 14.0)).r, texture2D(uNoise, pv * vec2(48.0, 14.0) + 0.5).r) - 0.5;
+      vec4 cl = pv.y < 1.0 ? textureLod(uPano, pv + wob * vec2(0.007, 0.022) + wob2 * vec2(0.0022, 0.008), 0.0) : vec4(0.0);
+      vec2 nn = cl.xy * 2.0 - 1.0;
+      vec3 f = normalize(vec3(d.x, 0.0, d.z)), rt = vec3(-f.z, 0.0, f.x);
+      vec3 N = rt * nn.x + vec3(0.0, 1.0, 0.0) * nn.y - f * sqrt(max(0.0, 1.0 - dot(nn, nn)));
+      float nl = dot(N, uSunDir) + 0.3 * (cl.z - 0.45) + 0.25 * wob2.x;
+      vec3 cc = mix(uCloudShade * 0.93, uCloudShade, smoothstep(-0.7, -0.2, nl));
+      cc = mix(cc, mix(uCloudShade, uCloudLit, 0.62), smoothstep(-0.12, 0.12, nl));
+      cc = mix(cc, uCloudLit * (1.06 - 0.6 * uNight), smoothstep(0.3, 0.52, nl));
+      // Bases sink into the haze; edges facing the sun glow.
+      cc = mix(uCloudHaze, cc, smoothstep(-0.05, 0.5, cl.z) * 0.75 + 0.25 * smoothstep(0.0, 0.3, d.y));
+      cc += uSunColor * (1.0 - smoothstep(0.7, 1.0, cl.a)) * pow(sd, 3.0) * 0.5 * day;
+      cc += uSunColor * pow(sd, 6.0) * 0.12 * day;
+      c = smoothstep(0.35, 0.72, cl.a) * uPanoIn;
+      col = mix(col, cc, c * (0.35 + 0.65 * smoothstep(0.01, 0.12, d.y)));
     }
 
     if (uStars > 0.0) {
@@ -239,6 +278,10 @@ export class Environment {
       uCloudShade: { value: new THREE.Color(1, 1, 1) },
       uCloudLit: { value: new THREE.Color(1, 1, 1) }, // painted clouds' sunlit side; greys under overcast
       uSunVis: { value: 1 },
+      uPano: { value: null },
+      uPanoOn: { value: 0 },
+      uPanoIn: { value: 0 },
+      uCloudHaze: { value: new THREE.Color() },
     };
     this.weather = CLEAR;
     this.base = null; // lit values before a lightning flash
@@ -280,7 +323,7 @@ export class Environment {
   setTime(time) {
     this.time = TIMES.includes(time) ? time : 'day';
     this.night = this.time === 'night';
-    this.sunDir.copy(this.time === 'golden' ? GOLDEN_SUN_DIR : SUN_DIR);
+    this.sunDir.copy(this.time === 'golden' ? GOLDEN_SUN_DIR : (this.time === 'day' && LOOKS[this.style].daySun) || SUN_DIR);
     this.uniforms.uSunDir.value.copy(this.sunDir);
     return this.apply();
   }
@@ -289,10 +332,44 @@ export class Environment {
     return this.setTime(night ? 'night' : 'day');
   }
 
+  /** The current style's sky and light for the time of day. */
+  get look() {
+    return LOOKS[this.style][this.time] || LOOKS[this.style].day;
+  }
+
+  /** Builds the cumulus the first time a style asks for them: in a worker, smaller on phones. They fade in when ready. */
+  loadClouds() {
+    if (this.cloudsAsked) return;
+    this.cloudsAsked = true;
+    const [w, h] = this.quality === 'high' ? [3072, 768] : [1536, 384];
+    const show = (pixels) => {
+      const t = new THREE.DataTexture(pixels, w, h, THREE.RGBAFormat);
+      t.wrapS = THREE.RepeatWrapping;
+      t.minFilter = t.magFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      this.uniforms.uPano.value = t;
+    };
+    const here = () => setTimeout(() => show(cloudPixels(w, h)), 0); // no worker: build them on this thread
+    try {
+      const worker = new Worker(new URL('./clouds.worker.js', import.meta.url), { type: 'module' });
+      worker.onmessage = (e) => {
+        worker.terminate();
+        show(e.data);
+      };
+      worker.onerror = () => {
+        worker.terminate();
+        here();
+      };
+      worker.postMessage([w, h]);
+    } catch {
+      here();
+    }
+  }
+
   /** Sky, fog and light for the current style, time of day and weather. Returns the horizon colour. */
   apply() {
     const look = LOOKS[this.style];
-    const L = look[this.time] || look.day;
+    const L = this.look;
     const u = this.uniforms;
     // Weather pulls the sky toward the style's colours for its kind and dims the sun; Clear changes nothing.
     const W = this.weather;
@@ -301,6 +378,9 @@ export class Environment {
     const G = (look.weather?.[kind] || GREY[kind])[this.night ? 'night' : 'day'];
     const toward = (a, b) => new THREE.Color(a).lerp(new THREE.Color(b), k);
     const cover = Math.max(W.cloud, k);
+    u.uPanoOn.value = look.cumulus ? 1 : 0;
+    if (look.cumulus) this.loadClouds();
+    u.uCloudHaze.value.set(L.haze || L.horizon);
     u.uCloudScale.value = L.cloud.scale;
     u.uCloudEdge.value.set(L.cloud.edge[0] - 0.22 * cover, L.cloud.edge[1] - 0.14 * cover);
     u.uCloudPainted.value = L.cloud.painted;
@@ -374,7 +454,9 @@ export class Environment {
   update(camera, t) {
     const p = camera.position;
     this.dome.position.copy(p);
-    this.uniforms.uTime.value = t;
+    const u = this.uniforms;
+    if (u.uPano.value) u.uPanoIn.value = Math.min(1, u.uPanoIn.value + Math.min(0.1, t - u.uTime.value) / 1.2);
+    u.uTime.value = t;
     this.lightning(t);
     // Thinner fog from the air, so the overview reaches farther.
     this.scene.fog.density = this.baseDensity / (1 + Math.max(0, p.y - 2) / 400);

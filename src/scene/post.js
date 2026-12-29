@@ -38,9 +38,11 @@ uniform float uVignette;
 uniform float uTilt;     // 0..1 tilt-shift strength
 uniform float uBloom;    // glow strength
 uniform float uBloomFrom; // brightness where glow starts
+uniform vec4 uGlow;      // the two blurred copies it is made of (mip levels), the wider one's share, and a cap on very bright pixels
 uniform float uRim;      // warm rim on edges against the sky
 uniform vec3 uRimColor;
 uniform float uAO;       // crease darkening
+uniform vec2 uAOReach;   // how far apart in depth two surfaces can be and still make a crease (m), and 1 to fade up to that
 uniform float uCavity;   // ridge highlights and fine crease lines
 uniform float uProjScale; // pixels per metre at 1 m depth
 uniform mat4 uProjInv;
@@ -109,8 +111,9 @@ void main() {
         float ang = float(i) * 0.7854;
         vec2 dv = vec2(cos(ang), sin(ang)) * r * uTexel;
         float p1 = invZ(vUv + dv), p2 = invZ(vUv - dv);
-        if (p1 > 0.0 && p2 > 0.0 && abs(1.0 / p1 - z) < 3.0 && abs(1.0 / p2 - z) < 3.0) {
-          occ += clamp(((p1 + p2) * 0.5 - iz) * z * 5.0, 0.0, 1.0);
+        if (p1 > 0.0 && p2 > 0.0 && abs(1.0 / p1 - z) < uAOReach.x && abs(1.0 / p2 - z) < uAOReach.x) {
+          float gap = max(abs(1.0 / p1 - z), abs(1.0 / p2 - z)) / uAOReach.x;
+          occ += clamp(((p1 + p2) * 0.5 - iz) * z * 5.0, 0.0, 1.0) * (1.0 - uAOReach.y * smoothstep(0.4, 1.0, gap));
         }
       }
       col *= 1.0 - uAO * 0.5 * occ * 0.25;
@@ -129,7 +132,7 @@ void main() {
   }
   if (uBloom > 0.0) {
     // Glow: blurry copies of the frame (mip levels), only where they are brighter than a threshold.
-    vec3 glow = textureLod(tColor, vUv, 4.0).rgb * 0.5 + textureLod(tColor, vUv, 6.0).rgb * 0.5;
+    vec3 glow = mix(min(textureLod(tColor, vUv, uGlow.x).rgb, uGlow.w), min(textureLod(tColor, vUv, uGlow.y).rgb, uGlow.w), uGlow.z);
     col += max(glow - uBloomFrom, 0.0) * uBloom;
   }
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -174,9 +177,11 @@ export class PostPass {
       uTilt: { value: 0 },
       uBloom: { value: 0 },
       uBloomFrom: { value: 0.55 },
+      uGlow: { value: new THREE.Vector4(4, 6, 0.5, 1e4) },
       uRim: { value: 0 },
       uRimColor: { value: new THREE.Vector3(1, 0.8, 0.5) },
       uAO: { value: 0 },
+      uAOReach: { value: new THREE.Vector2(3, 0) },
       uCavity: { value: 0 },
       uProjScale: { value: 500 },
       uProjInv: { value: new THREE.Matrix4() },
@@ -207,9 +212,11 @@ export class PostPass {
     u.uVignette.value = p.vignette;
     u.uBloom.value = p.bloom || 0;
     u.uBloomFrom.value = p.bloomFrom ?? 0.55;
+    u.uGlow.value.set(...(p.glow || [4, 6, 0.5, 1e4]));
     u.uRim.value = p.rim || 0;
     if (p.rimColor) u.uRimColor.value.set(...p.rimColor);
     u.uAO.value = p.ao || 0;
+    u.uAOReach.value.set(p.aoReach || 3, p.aoReach ? 1 : 0);
     u.uCavity.value = p.cavity || 0;
     this.tiltMax = p.tilt;
   }

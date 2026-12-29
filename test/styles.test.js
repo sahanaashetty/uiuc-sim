@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { STYLES, STYLE_IDS, STYLED_LAMBERT, styleUniforms, stylizeMaterial, setStyleUniforms, styleId, seasonOf, tintFor } from '../src/scene/styles.js';
 import { LOOKS, TIMES } from '../src/scene/sky.js';
+import { LAWNS, SEASONS, paintUniforms, setPaintUniforms } from '../src/scene/painterly.js';
+import { LEAVES } from '../src/scene/crowns.js';
 
 test('the banded-shading patch matches this three.js version', () => {
   assert.ok(STYLED_LAMBERT, "three's Lambert lighting chunk no longer has the line the patch replaces");
@@ -16,7 +18,7 @@ test('every style has what the app needs', () => {
   for (const id of STYLE_IDS) {
     const s = STYLES[id];
     assert.ok(s.label && ['detailed', 'clean'].includes(s.textures), id);
-    assert.ok(['cards', 'blobs'].includes(s.foliage) && ['fine', 'puffy'].includes(s.precip), id);
+    assert.ok(['cards', 'blobs', 'crowns'].includes(s.foliage) && ['fine', 'puffy'].includes(s.precip), id);
     assert.ok(typeof s.grass === 'boolean' && typeof s.planters === 'boolean', id);
     assert.ok(typeof s.shading.toon === 'number' && typeof s.grain === 'number' && s.exposure > 0 && s.shadowRadius > 0, id);
     assert.ok(typeof s.brush === 'number' && typeof s.aerial === 'number', id);
@@ -44,21 +46,38 @@ test('Realistic leaves the original shading untouched', () => {
 });
 
 test('the painted styles use the colours they were specified with', () => {
+  // Painterly: the palette table in the v2 PRD, and the prototype it was approved from.
   const P = STYLES.painterly.palette;
-  assert.deepEqual([P.grass, P.stone, P.brick, P.bark, P.windows, P.lampPool], ['#9fd46a', '#f2e6c6', '#a8705a', '#6e5a4e', '#ffd58a', '#ffc46b']);
-  assert.deepEqual(P.fall, ['#e89a3c', '#d2553a', '#f2c14e']);
-  assert.ok(P.blossom.includes('#f4a7c8') && P.blossom.includes('#ffffff') && P.spring === '#a6e07a' && P.rainFoliage === '#4e8a62');
+  assert.deepEqual([P.stone, P.brick, P.path, P.roof, P.bark, P.windows, P.lampPool], ['#f4e9d0', '#c27f66', '#e9d9b4', '#6f8fb0', '#6e5a4e', '#ffd58a', '#ffc46b']);
+  assert.deepEqual(LAWNS.summer, ['#93bf5c', '#d2cd74', '#56a679', '#b0d26a']);
+  assert.deepEqual(LAWNS.fall, ['#b3b254', '#dcb35c', '#7f9d5c', '#c9bd5c']);
+  assert.deepEqual(LAWNS.spring, ['#93c955', '#cfdc72', '#58b07c', '#b2d964']);
+  assert.deepEqual(LEAVES.fall.slice(0, 4), ['#e2893a', '#c65a38', '#ebb742', '#d99a3e']);
+  assert.ok(LEAVES.summer.includes('#a5c655') && LEAVES.summer.includes('#4f8f6a'));
   assert.ok(P.bareInSnow && P.foliage.includes('#2f5e58'), 'bare broadleaves and dark pines in snow');
+  const sky = LOOKS.painterly;
+  assert.deepEqual([sky.day.zenith, sky.day.mid, sky.day.horizon, sky.day.sun, sky.day.hemiSky], ['#2c7fd2', '#68b9ec', '#cfeaf2', '#ffdf9e', '#8fbcff']);
+  assert.deepEqual([sky.golden.zenith, sky.golden.mid, sky.golden.horizon, sky.golden.sun, sky.golden.hemiSky], ['#4a78c4', '#c9b4d6', '#ffc58a', '#ffb765', '#9c9cf0']);
+  assert.deepEqual([sky.night.zenith, sky.night.horizon, sky.night.sun, sky.night.hemiSky], ['#0f1e3a', '#2b3f6b', '#a8c2ff', '#4c66b0']);
+  assert.deepEqual(sky.weather.cloud.day.slice(0, 2), ['#b9ccd6', '#e3ebee']);
+  assert.deepEqual(sky.weather.rain.day, ['#7e95a6', '#b7c6cf', '#8ea6b8']);
+  assert.deepEqual(sky.weather.snow.day, ['#c9ddeb', '#f2f7fa', '#c8dbee']);
   const L = STYLES.lifesim.palette;
   assert.deepEqual([L.grass, L.path, L.brick, L.roof, L.roofMetal], ['#7ccb5b', '#efe7d6', '#c9785e', '#5e7fa8', '#8a9a5b']);
   assert.equal(LOOKS.lifesim.day.zenith, '#8ed0f5');
-  const sky = LOOKS.painterly;
-  assert.deepEqual([sky.day.zenith, sky.day.horizon], ['#3fa6d0', '#d4f0f0']);
-  assert.deepEqual([sky.golden.horizon, sky.golden.mid, sky.golden.zenith], ['#f6b26b', '#fde2b5', '#8ec5e0']);
-  assert.deepEqual([sky.night.zenith, sky.night.horizon, sky.night.sun], ['#0f1e3a', '#2b3f6b', '#a8c2ff']);
-  assert.deepEqual(sky.weather.cloud.day.slice(0, 2), ['#b9ccd6', '#e3ebee']);
-  assert.deepEqual(sky.weather.rain.day.slice(0, 2), ['#7e95a6', '#b7c6cf']);
-  assert.deepEqual(sky.weather.snow.day.slice(0, 2), ['#c9ddeb', '#f2f7fa']);
+});
+
+test('Painterly opens in fall, and its light and cloud shadows stay out of the other styles', () => {
+  assert.equal(SEASONS[0], 'fall');
+  const at = (on, season) => setPaintUniforms({ on, look: LOOKS.painterly.day, sunDir: LOOKS.painterly.daySun, overcast: 0, season });
+  at(true, 'fall');
+  assert.equal(paintUniforms.uPaint.value, 1);
+  assert.ok(paintUniforms.uCloudShadow.value > 0);
+  assert.deepEqual(paintUniforms.uLawnColors.value.map((c) => `#${c.getHexString()}`), LAWNS.fall);
+  at(false, 'fall');
+  assert.equal(paintUniforms.uPaint.value, 0);
+  assert.equal(paintUniforms.uCloudShadow.value, 0);
+  assert.equal(STYLES.lifesim.post.glow, undefined, 'Life-sim keeps its own glow');
 });
 
 test('every style has sky and light for day, golden hour and night', () => {
