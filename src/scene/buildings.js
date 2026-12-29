@@ -10,7 +10,7 @@ import {
 } from './geo.js';
 import {
   FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
-  makeFacadeTextures, makeRoofTextures, makeRecipeTextures, recipeClass, averageColor,
+  makeFacadeTextures, makeRoofTextures, makeRecipeTextures, recipeClass, recipeMixed, averageColor,
 } from './textures.js';
 import { passageColumns, passageFloor, passageFrame, passageWalls, wallGaps } from '../osm/passages.js';
 import { tintFor, styleUniforms } from './styles.js';
@@ -321,12 +321,13 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   const setPalette = (p) => {
     palette = p || null;
     const tint = (mat, cls, base) => mat.color.copy(tintFor(palette?.[cls], base.clone().multiply(mat.userData.vAvg || new THREE.Color(1, 1, 1))));
-    const classOf = (style) => (specs[style]?.recipe ? recipeClass(specs[style].recipe) : FACADE_CLASS[style]);
+    // A wall of several finishes (class null) has its own colours in its painted texture.
+    const classOf = (style) => (specs[style]?.recipe ? (recipeMixed(specs[style].recipe) ? null : recipeClass(specs[style].recipe)) : FACADE_CLASS[style] || 'concrete');
     for (const [style, mat] of Object.entries(facadeMats)) {
-      tint(mat, classOf(style) || 'concrete', textureAverage(mat.map, plainStrip));
+      tint(mat, classOf(style), textureAverage(mat.map, plainStrip));
       mat.emissive.copy(palette ? tintFor(palette.windows, WARM_WINDOW) : new THREE.Color(1, 1, 1));
     }
-    for (const [style, mat] of Object.entries(masonryMats)) tint(mat, classOf(style) || 'stone', textureAverage(mat.map));
+    for (const [style, mat] of Object.entries(masonryMats)) tint(mat, classOf(style), textureAverage(mat.map));
     for (const [kind, mat] of Object.entries(roofMats)) tint(mat, ROOF_CLASS[kind], textureAverage(mat.map));
     for (const [style, mat] of Object.entries(insideMats)) {
       if (style === 'plain') tint(mat, 'concrete', new THREE.Color(1, 1, 1));

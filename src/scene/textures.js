@@ -77,6 +77,7 @@ function shade(hex, k) {
 // Masonry styles also get a window-free map for towers, gables, chimneys and piers.
 export const MASONRY = new Set(['brick', 'buff', 'stone', 'concrete', 'housing', 'georgian', 'classical', 'romanesque', 'victorian', 'rubble', 'diaper', 'graingerBase', 'brickPier']);
 let noWindows = false;
+let repaint = false; // drawing a mixed recipe (recipeMixed) in a painted look
 // The painted looks (Painterly, Life-sim) use "clean" painted textures: flat wall colour with a hint of
 // brick or stone, bright glass with a highlight streak, and no per-brick noise or blinds.
 let clean = false;
@@ -775,8 +776,20 @@ const RECIPE_CLASS = {
 export const RECIPE_WALLS = Object.keys(RECIPE_CLASS);
 /** The palette class (styles.js) of a recipe's main wall. */
 export const recipeClass = (recipe) => RECIPE_CLASS[recipe.wall || 'brick'] || 'brick';
+const heightOf = (floors) => floors.reduce((s, f) => s + (f.h ?? 3.6), 0);
 /** A recipe's floors added up (m): the height its texture covers. */
-export const recipeHeight = (recipe) => (recipe.floors || []).reduce((s, f) => s + (f.h ?? 3.6), 0) || 4;
+export const recipeHeight = (recipe) => heightOf(recipe.floors || []) || 4;
+/**
+ * Whether 30% or more of a wall is of another class than its main one, like the Ikenberry halls' white
+ * panels over brick. The painted looks tint a wall as a whole onto its main class's palette colour, which
+ * would turn those panels pink, so a mixed wall keeps its own colours and only its brick is repainted.
+ */
+export const recipeMixed = (recipe) => {
+  const main = recipeClass(recipe);
+  const other = (recipe.floors || []).filter((f) => f.wall && RECIPE_CLASS[f.wall] !== main);
+  return heightOf(other) >= 0.3 * recipeHeight(recipe);
+};
+const PAINTED_BRICK = '#c57c62'; // brick in the painted looks' palettes
 
 /** Fills a rectangle (px) with masonry drawn at k px per metre, courses counted up from its bottom. */
 /** Hex colour a + (b - a) * t. */
@@ -801,7 +814,7 @@ function masonryFill(g, kind, base, x, y, w, h, k, r, o = {}) {
   const bottom = y + h;
   if (clean && !PATTERNED.has(kind)) {
     // Flat colour with faint joints, like the painted styles' other walls.
-    g.fillStyle = base;
+    g.fillStyle = repaint && RECIPE_CLASS[kind] === 'brick' ? PAINTED_BRICK : base;
     g.fillRect(x, y, w, h);
     const course = (kind === 'brick' || kind === 'flemish' || kind === 'common' ? 0.3 : kind === 'siding' ? 0.18 : 0.5) * k;
     g.fillStyle = 'rgba(60,30,20,.07)';
@@ -1021,8 +1034,9 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
     for (let yy = y + 0.05 * k; !clean && yy < y + h; yy += 0.1 * k) g.fillRect(x, yy, w, 0.03 * k);
   } else if (f.tint || R.tint) {
     const grad = g.createLinearGradient(0, y, 0, y + h);
-    grad.addColorStop(0, shade(f.tint || R.tint, clean ? 1.25 : 1.05));
-    grad.addColorStop(1, shade(f.tint || R.tint, clean ? 0.8 : 0.55));
+    const tint = clean ? mixHex(f.tint || R.tint, '#86b9da', 0.4) : f.tint || R.tint; // painted glass always has some sky in it
+    grad.addColorStop(0, shade(tint, clean ? 1.25 : 1.05));
+    grad.addColorStop(1, shade(tint, clean ? 0.8 : 0.55));
     g.fillStyle = grad;
     g.fillRect(x, y, w, h);
   } else glass(g, x, y, w, h, r);
@@ -1200,6 +1214,7 @@ function drawRecipe(g, R, W, H, kx, ky, r, emit, onBase) {
  */
 export function makeRecipeTextures(recipe, { anisotropy = 4, ppm = 40, look = 'detailed', seed = 1 } = {}) {
   clean = look === 'clean';
+  repaint = clean && recipeMixed(recipe);
   const Hm = recipeHeight(recipe);
   const Wm = (recipe.bay ?? 4) * recipeBays(recipe);
   const W = Math.round(Wm * ppm), H = Math.round(Hm * ppm);
@@ -1231,7 +1246,7 @@ export function makeRecipeTextures(recipe, { anisotropy = 4, ppm = 40, look = 'd
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = anisotropy;
   }
-  clean = false;
+  clean = repaint = false;
   return { ...out, spec: { bay: recipe.bay ?? 4, H: Hm, recipe } };
 }
 

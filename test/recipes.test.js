@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { recipeHeight, recipeBays, recipeClass, RECIPE_BAYS, RECIPE_WALLS } from '../src/scene/textures.js';
+import { recipeHeight, recipeBays, recipeClass, recipeMixed, RECIPE_BAYS, RECIPE_WALLS } from '../src/scene/textures.js';
 import { STYLES, toneMappingFor } from '../src/scene/styles.js';
 
 const WINDOWS = ['rect', 'arch', 'seg', 'none'];
@@ -17,6 +17,16 @@ test('recipe helpers: height, bays and palette class', () => {
   assert.equal(recipeClass(r), 'brick');
   assert.equal(recipeClass({ wall: 'rough' }), 'stone');
   assert.equal(recipeClass({}), 'brick');
+});
+
+test('walls that are largely another finish keep their own colours in the painted looks', () => {
+  assert.equal(recipeMixed({ wall: 'brick', floors: [{ h: 4, wall: 'rough' }, { h: 4 }, { h: 4 }, { h: 4 }] }), false, 'brick over a stone ground floor');
+  assert.equal(recipeMixed({ wall: 'brick', floors: [{ h: 4 }, { h: 2, wall: 'metal' }, { h: 2, wall: 'flemish' }] }), false, 'flemish is brick too');
+  assert.equal(recipeMixed({ wall: 'brick', floors: [{ h: 1 }, { h: 2, wall: 'metal' }, { h: 2, wall: 'plain' }] }), true);
+  assert.equal(recipeMixed({}), false);
+  const { overrides } = JSON.parse(readFileSync(new URL('../places/uiuc-quad.json', import.meta.url), 'utf8'));
+  for (const name of ['Hopkins Hall', 'Snyder Hall', 'Scott Hall', 'Weston Hall']) assert.ok(recipeMixed(overrides[name].facade), name);
+  for (const name of ['Foellinger Auditorium', 'Altgeld Hall', 'Henry Administration Building', 'Noyes Laboratory', 'Main Library']) assert.ok(!recipeMixed(overrides[name].facade), name);
 });
 
 /** Every facade recipe in a place file: the building's own, per side, and on gable fronts. */
