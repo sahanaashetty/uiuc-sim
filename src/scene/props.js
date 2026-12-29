@@ -5,7 +5,7 @@
 // Each prop's local +z faces the path or road it was turned toward.
 
 import * as THREE from 'three';
-import { GeoBuilder, toPairs } from './geo.js';
+import { GeoBuilder, rng, toPairs } from './geo.js';
 import { makeHedgeTexture, makeFenceTexture, makeGlowTexture } from './textures.js';
 import { PROP_KINDS } from '../osm/process.js';
 import { stylizeObject, styleUniforms } from './styles.js';
@@ -17,7 +17,6 @@ const COL = {
   iron: C('#2c3033'),
   steel: C('#8e959a'),
   pole: C('#3a3e41'),
-  binGreen: C('#2f3c34'),
   red: C('#b23a2d'),
   silver: C('#c9cdd0'),
   blue: C('#264f8a'),
@@ -273,22 +272,37 @@ const PROPS = {
     segments.push(...rectSegments(P, 1.9, 1.6, 0.8));
   },
 
-  bin({ solid, circles }, x, z) {
-    solid.cylinder(x, 0, z, 0.25, 0.27, 0.82, 10, COL.binGreen);
-    solid.cylinder(x, 0.82, z, 0.29, 0.29, 0.06, 10, C('#3b4a40'));
-    circles.push([x, z, 0.3, 0.9]);
+  /** A square bin of black steel slats under a flat lid. */
+  bin({ solid, circles }, x, z, yaw) {
+    const P = placer(x, z, yaw);
+    const slat = C('#33383b');
+    solid.box(x, 0.04, z, 0.52, 0.86, 0.52, yaw, C('#121415'));
+    for (let side = 0; side < 4; side++) {
+      const t = (side * Math.PI) / 2, c = Math.cos(t), n = Math.sin(t);
+      const at = (u, o) => P(u * c + o * n, -u * n + o * c); // u along the side, o out from the middle
+      const [m, o] = [at(0, 0), at(0, 1)];
+      for (let k = -2; k <= 2; k++) {
+        const [a, b] = [at(k * 0.105 - 0.035, 0.275), at(k * 0.105 + 0.035, 0.275)];
+        solid.quad([a[0], 0.02, a[1]], [b[0], 0.02, b[1]], [b[0], 0.9, b[1]], [a[0], 0.9, a[1]], slat, [o[0] - m[0], 0, o[1] - m[1]]);
+      }
+    }
+    solid.box(x, 0.9, z, 0.6, 0.06, 0.6, yaw, slat, true);
+    solid.box(x, 0.961, z, 0.26, 0.002, 0.26, yaw, C('#08090a'));
+    circles.push([x, z, 0.34, 1.0]);
   },
 
   bike({ solid, segments }, x, z, yaw, capacity) {
     const P = placer(x, z, yaw);
     const n = Math.max(1, Math.min(10, Math.ceil((capacity || 6) / 2)));
+    const hoop = [[-0.3, 0], [-0.3, 0.58], [-0.21, 0.77], [0, 0.85], [0.21, 0.77], [0.3, 0.58], [0.3, 0]];
     for (let i = 0; i < n; i++) {
       const lx = (i - (n - 1) / 2) * 0.85;
-      const a = P(lx, -0.3), b = P(lx, 0.3);
-      solid.beam([a[0], 0, a[1]], [a[0], 0.8, a[1]], 0.025, COL.steel);
-      solid.beam([b[0], 0, b[1]], [b[0], 0.8, b[1]], 0.025, COL.steel);
-      solid.beam([a[0], 0.8, a[1]], [b[0], 0.8, b[1]], 0.025, COL.steel);
-      segments.push([...a, ...b, 0.9]);
+      const pts = hoop.map(([lz, y]) => {
+        const [px, pz] = P(lx, lz);
+        return [px, y, pz];
+      });
+      for (let k = 1; k < pts.length; k++) solid.beam(pts[k - 1], pts[k], 0.027, COL.iron);
+      segments.push([...P(lx, -0.3), ...P(lx, 0.3), 0.9]);
     }
   },
 
@@ -489,61 +503,105 @@ const PROPS = {
     circles.push([x, z, 0.1]);
   },
 
-  /** A square concrete planter with a mound of shrubs and flowers. */
-  planter({ solid, segments }, x, z, yaw) {
-    const P = placer(x, z, yaw);
-    solid.box(x, 0, z, 1.3, 0.62, 1.0, yaw, C('#b3aea3'));
-    solid.box(x, 0.62, z, 1.4, 0.08, 1.1, yaw, C('#c2bdb1'));
-    solid.box(x, 0.69, z, 1.16, 0.03, 0.86, yaw, C('#54402f'));
-    const bloom = [C('#c8443c'), C('#e3a93a'), C('#b0508e'), C('#e8e3da')][Math.abs(Math.round(x * 3 + z)) % 4];
-    for (const [lx, lz, r, h] of [[-0.33, 0.1, 0.3, 0.42], [0.05, -0.14, 0.34, 0.56], [0.36, 0.12, 0.28, 0.38]]) {
-      const [px, pz] = P(lx, lz);
-      solid.cylinder(px, 0.7, pz, r, r * 0.75, h * 0.6, 7, C('#4d7a36'));
-      solid.cylinder(px, 0.7 + h * 0.6, pz, r * 0.75, r * 0.2, h * 0.4, 7, C('#5c8c40'));
-      for (let k = 0; k < 4; k++) {
-        const a = k * 1.7 + lx * 5;
-        solid.box(px + Math.cos(a) * r * 0.62, 0.7 + h * 0.62, pz + Math.sin(a) * r * 0.62, 0.09, 0.09, 0.09, a, bloom);
-      }
+  /** A round cream planter brimming with leaves and flowers. */
+  planter({ solid, circles }, x, z) {
+    const cream = C('#d6c7a5'), band = C('#bfae89');
+    solid.cylinder(x, 0, z, 0.48, 0.48, 0.05, 12, band, false);
+    solid.cylinder(x, 0.05, z, 0.49, 0.63, 0.38, 12, cream, false);
+    solid.cylinder(x, 0.43, z, 0.67, 0.67, 0.05, 12, band);
+    solid.cylinder(x, 0.48, z, 0.64, 0.65, 0.1, 12, cream, false);
+    solid.cylinder(x, 0.58, z, 0.71, 0.71, 0.07, 12, cream);
+    solid.cylinder(x, 0.65, z, 0.64, 0.12, 0.17, 9, C('#3a5f2e'));
+    const r = rng(Math.abs(Math.round(x * 131 + z * 57)));
+    const greens = ['#4d7a36', '#639246', '#3d682f', '#7a9f55'].map(C);
+    const blooms = [['#cf4a3c', '#e9b13b'], ['#b2508f', '#efe9dd'], ['#e07a2f', '#efe9dd'], ['#7d5aa8', '#e9b13b']][Math.floor(r() * 4)].map(C);
+    // Leaves on a spiral from the middle out, upright there and drooping over the rim, and blooms among them.
+    for (let i = 0; i < 70; i++) {
+      const a = i * 2.4, q = Math.sqrt((i + 0.5) / 70), b = a + (r() - 0.5) * 1.8;
+      const px = x + Math.cos(a) * 0.62 * q, py = 0.69 + 0.24 * (1 - q * q) + r() * 0.05, pz = z + Math.sin(a) * 0.62 * q;
+      const at = (out, side, up) => [px + Math.cos(b) * out - Math.sin(b) * side, py + up, pz + Math.sin(b) * out + Math.cos(b) * side];
+      const long = 0.17 + r() * 0.12, w = 0.055 + r() * 0.04, up = 0.24 - 0.34 * q + (r() - 0.5) * 0.12;
+      const leaf = [at(0, 0, 0), at(long * 0.5, w, up * 0.7), at(long, 0, up), at(long * 0.5, -w, up * 0.7)];
+      const green = greens[Math.floor(r() * 4)];
+      solid.quad(...leaf, green, [0, 1, 0]);
+      solid.quad(...leaf, green, [0, -1, 0]);
+      if (i % 2) continue;
+      const h = 0.035 + r() * 0.015;
+      const petal = [0, 1, 2, 3, 4, 5].map((k) => at(long * 0.8 + h * 0.6 * Math.cos(k * 1.047), h * Math.sin(k * 1.047), up * 0.8 + 0.06 - h * Math.cos(k * 1.047)));
+      for (let k = 2; k < 6; k++) solid.tri(petal[0], petal[k - 1], petal[k], blooms[(i / 2) % 2], [0, 1, 0]);
     }
-    segments.push(...rectSegments(P, 1.4, 1.1, 0.75));
+    circles.push([x, z, 0.72, 0.75]);
   },
 
-  /** A row of three newspaper boxes. */
+  /** Two or three newspaper boxes in a row, their windows to the sidewalk. */
   news({ solid, segments }, x, z, yaw) {
     const P = placer(x, z, yaw);
-    ['#c8432e', '#1f4e8c', '#d9a92f'].forEach((hex, i) => {
-      const lx = (i - 1) * 0.56;
-      const [px, pz] = P(lx, 0);
-      solid.box(px, 0, pz, 0.12, 0.3, 0.12, yaw, COL.iron);
-      solid.box(px, 0.3, pz, 0.48, 0.78, 0.42, yaw, C(hex), true);
-      const [fx, fz] = P(lx, -0.215);
-      solid.box(fx, 0.62, fz, 0.36, 0.36, 0.02, yaw, C('#e9e6dc'), true);
-    });
-    segments.push(...rectSegments(P, 1.65, 0.45, 1.1));
+    const r = rng(Math.abs(Math.round(x * 131 + z * 57)));
+    const paints = ['#8e3527', '#2b4b74', '#3b4144', '#a5762b', '#2e5b47'];
+    const n = 2 + Math.floor(r() * 2), first = Math.floor(r() * 5);
+    // Side view of a cabinet, [toward the road, up]: its door leans back at the top.
+    const side = [[0.19, 0.4], [0.19, 1.1], [-0.06, 1.1], [-0.19, 0.95], [-0.19, 0.4]];
+    for (let i = 0; i < n; i++) {
+      const lx = (i - (n - 1) / 2) * 0.54, paint = C(paints[(first + i * 2) % 5]);
+      const at = (dx, lz, y) => {
+        const [px, pz] = P(lx + dx, lz);
+        return [px, y, pz];
+      };
+      const box = (dx, y, lz, w, h, d, c) => {
+        const [px, , pz] = at(dx, lz, 0);
+        solid.box(px, y, pz, w, h, d, yaw, c, true);
+      };
+      box(0, 0, 0, 0.34, 0.03, 0.34, COL.iron);
+      box(0, 0.03, 0, 0.09, 0.37, 0.09, COL.iron);
+      const mid = at(0, 0, 0.75);
+      const out = (p) => [p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]];
+      side.forEach(([z0, y0], k) => {
+        const [z1, y1] = side[(k + 1) % side.length];
+        solid.quad(at(-0.23, z0, y0), at(0.23, z0, y0), at(0.23, z1, y1), at(-0.23, z1, y1), paint, out(at(0, (z0 + z1) / 2, (y0 + y1) / 2)));
+        for (const s of [-0.23, 0.23]) if (k > 0 && k < side.length - 1) solid.tri(at(s, ...side[0]), at(s, z0, y0), at(s, z1, y1), paint, out(at(s, 0, 0.75)));
+      });
+      box(0, 0.58, -0.195, 0.36, 0.3, 0.02, C('#1b2024'));
+      box(0, 0.6, -0.206, 0.3, 0.24, 0.006, C('#dcd9cf'));
+      for (const [y, h] of [[0.77, 0.04], [0.73, 0.015], [0.62, 0.08]]) box(0, y, -0.21, 0.25, h, 0.004, C('#6a6c6b'));
+      box(0, 0.62, 0.193, 0.36, 0.2, 0.008, C('#d9d6cc')); // a plain label to the road
+    }
+    segments.push(...rectSegments(P, n * 0.54, 0.42, 1.1));
   },
 
-  /** A tall street light with a pair of blue and orange banners on its pole. */
+  /** A tall street light: one lantern on a swan-neck arm over the road, a small one over the sidewalk, and a banner between. */
   banner({ solid, globes, pools, halos, circles }, x, z, yaw) {
     const P = placer(x, z, yaw);
-    solid.cylinder(x, 0, z, 0.2, 0.13, 0.7, 8, COL.iron);
-    solid.cylinder(x, 0.7, z, 0.085, 0.06, 7.0, 8, COL.iron);
-    const [ex, ez] = P(0, 1.5);
-    solid.beam([x, 7.5, z], [ex, 7.8, ez], 0.045, COL.iron);
-    solid.box(ex, 7.72, ez, 0.3, 0.12, 0.7, yaw, COL.iron, true);
-    globes.box(ex, 7.68, ez, 0.22, 0.05, 0.5, yaw, C('#f4efe2'), true);
-    [[-1, '#13294b', '#e84a27'], [1, '#e84a27', '#13294b']].forEach(([side, bg, stripe]) => {
-      for (const y of [3.5, 5.1]) {
-        const a = P(0, 0), b = P(side * 0.78, 0);
-        solid.beam([a[0], y, a[1]], [b[0], y, b[1]], 0.02, COL.iron);
-      }
-      const [bx, bz] = P(side * 0.44, 0);
-      solid.box(bx, 3.55, bz, 0.6, 1.5, 0.015, yaw, C(bg), true);
-      solid.box(bx, 3.8, bz, 0.6, 0.16, 0.022, yaw, C(stripe), true);
-      solid.box(bx, 4.2, bz, 0.3, 0.42, 0.022, yaw, COL.white, true);
-    });
-    const r = 9, [gx, gz] = P(0, 1.5);
-    pools.quad([gx - r, 0.03, gz - r], [gx + r, 0.03, gz - r], [gx + r, 0.03, gz + r], [gx - r, 0.03, gz + r], C('#ffffff'), [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
-    halos.push(ex, 7.6, ez);
+    const black = C('#1d2022');
+    const at = (lz, y) => {
+      const [px, pz] = P(0, lz);
+      return [px, y, pz];
+    };
+    solid.cylinder(x, 0, z, 0.21, 0.17, 0.22, 8, black);
+    solid.cylinder(x, 0.22, z, 0.13, 0.1, 0.7, 8, black);
+    solid.cylinder(x, 0.92, z, 0.085, 0.055, 7.7, 8, black, false);
+    solid.cylinder(x, 8.62, z, 0.075, 0.01, 0.3, 8, black);
+    // Each lantern: how far out (toward the road), how high its arm leaves the pole, and its size.
+    for (const [out, foot, k, r] of [[1.5, 8.1, 1, 9], [-0.8, 4.4, 0.72, 5]]) {
+      const neck = [[0, -0.1], [0.22, 0.2], [0.52, 0.34], [0.82, 0.28], [1, 0.08]].map(([f, y]) => at(out * f, foot + y * k));
+      for (let i = 1; i < neck.length; i++) solid.beam(neck[i - 1], neck[i], 0.026, black);
+      const [lx, ly, lz] = neck[neck.length - 1];
+      solid.cylinder(lx, ly - 0.34 * k, lz, 0.24 * k, 0.05 * k, 0.36 * k, 10, black);
+      globes.cylinder(lx, ly - 0.68 * k, lz, 0.07 * k, 0.21 * k, 0.34 * k, 10, C('#f4efe2'));
+      halos.push(lx, ly - 0.52 * k, lz);
+      pools.quad([lx - r, 0.03, lz - r], [lx + r, 0.03, lz - r], [lx + r, 0.03, lz + r], [lx - r, 0.03, lz + r], C('#ffffff'), [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+    }
+    // The banner hangs out toward the road and faces along the street.
+    const flip = Math.abs(Math.round(x * 3 + z)) % 2;
+    const [cloth, block] = flip ? ['#13294b', '#e84a27'] : ['#e84a27', '#13294b'];
+    const panel = (y, h, t, w, hex) => {
+      const [px, , pz] = at(0.42, 0);
+      solid.box(px, y, pz, t, h, w, yaw, C(hex), true);
+    };
+    for (const y of [3.52, 5.14]) solid.beam(at(0, y), at(0.78, y), 0.018, black);
+    panel(3.55, 1.56, 0.014, 0.62, cloth);
+    panel(3.55, 0.46, 0.02, 0.62, block);
+    panel(4.05, 0.07, 0.02, 0.62, '#f1efe8');
+    panel(4.36, 0.44, 0.02, 0.3, '#f1efe8');
     circles.push([x, z, 0.22]);
   },
 

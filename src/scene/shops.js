@@ -110,7 +110,7 @@ function makeSignAtlas(shops, styles) {
 
 // The insides of shops: 4 x 2 back walls, then the 4 x 2 window displays that stand in front of them
 // (cut out), each 4.8 x 2.4 m. The glass shader below hangs them at two depths.
-const SCENE_W = 512, SCENE_H = 256, SCENE_M = 4.8;
+const SCENE_W = 512, SCENE_H = 256;
 const SCENES = { food: [0, 1, 2], bar: [3], shop: [4, 5, 6], bank: [7] };
 const SKIN = ['#e0b391', '#8d5a3c', '#c98f68', '#5e3b29'];
 const GOODS = ['#c65b4a', '#e2b04e', '#5c87a8', '#7aa06a', '#e8e0cf', '#8a5a86', '#d98a4a'];
