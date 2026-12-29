@@ -158,7 +158,7 @@ void main() {
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-// Light shafts, in two rounds of 16 steps toward the sun, the second between the steps of the first.
+// Light shafts, in two rounds of 24 steps toward the sun, the second between the steps of the first.
 // Round one reads the frame's depth: open sky counts, more the nearer it is to the sun.
 const SHAFT_FRAGMENT = /* glsl */ `
 uniform sampler2D tDepth;
@@ -180,13 +180,11 @@ float light(vec2 uv) {
 void main() {
   vec2 way = (uSun - vUv) * 0.8;
   way *= min(1.0, 0.75 / max(length(way), 1e-4));
-  vec2 one = way / (uRound > 0.5 ? 256.0 : 16.0);
+  vec2 one = way / (uRound > 0.5 ? 576.0 : 24.0);
   float sum = 0.0, all = 0.0;
-  for (int i = 0; i < 16; i++) {
-    vec2 uv = vUv + one * float(i);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
-    float w = uRound > 0.5 ? 1.0 : 1.0 - float(i) / 22.0;
-    sum += light(uv) * w;
+  for (int i = 0; i < 24; i++) {
+    float w = uRound > 0.5 ? 1.0 : 1.0 - float(i) / 24.0; // down to nothing, or the last step would show as an edge
+    sum += light(clamp(vUv + one * float(i), 0.0, 1.0)) * w;
     all += w;
   }
   gl_FragColor = vec4(vec3(sum / max(all, 1.0)), 1.0);
@@ -304,7 +302,7 @@ export class PostPass {
     const { uSun, uSunD, uRound } = this.shaftUniforms;
     const p = this.sunAt || (this.sunAt = new THREE.Vector3());
     const facing = camera.getWorldDirection(p).dot(uSunD.value);
-    const k = strength * THREE.MathUtils.smoothstep(facing, 0.25, 0.7);
+    const k = strength * THREE.MathUtils.smoothstep(facing, 0.5, 0.92);
     this.uniforms.uShafts.value.copy(color).multiplyScalar(k);
     if (k <= 0) return;
     p.copy(uSunD.value).multiplyScalar(1000).add(camera.position).project(camera);

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fallingIn, firefliesOut } from '../src/scene/drift.js';
 import { growBranches } from '../src/scene/branches.js';
+import { offRoad } from '../src/scene/props.js';
+import { buildTrees } from '../src/scene/trees.js';
 
 test('leaves fall in fall, petals in spring, and nothing in summer or under snow', () => {
   assert.ok(fallingIn({ season: 'fall' }));
@@ -26,4 +28,17 @@ test('a bare tree branches into its crown, thinner at every fork, the same way e
     assert.ok(r >= 0.008 && r < 0.12, `radius ${r} at level ${level}`);
     assert.ok(Math.hypot((b[0] - T.x) / T.r, (b[1] - T.y) / T.hh, (b[2] - T.z) / T.r) < 1.25, 'stays with its crown');
   }
+});
+
+test('a signal pole that would stand in a street is moved to its edge', () => {
+  const lines = [{ kind: 'road', w: 10, pts: [-50, 0, 50, 0] }, { kind: 'road', w: 8, pts: [0, -50, 0, 50] }];
+  const [x, z] = offRoad(lines, 3, 4.5);
+  assert.ok(Math.abs(x) >= 4.5 && Math.abs(z) >= 5.5, `${x}, ${z}`);
+  assert.deepEqual(offRoad(lines, 20, 9), [20, 9]);
+});
+
+test('an area without trees still answers to every style', () => {
+  const t = buildTrees([]);
+  for (const f of ['setFoliage', 'setPalette', 'setLook', 'update']) assert.doesNotThrow(() => t[f]());
+  assert.equal(t.foliageTriangles, 0);
 });

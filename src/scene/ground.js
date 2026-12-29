@@ -220,6 +220,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   // Roads, paths and paint.
   const layers = {
     curb: [new GeoBuilder(), grainMaterial(1, noise), -260],
+    slab: [new GeoBuilder(), grainMaterial(1, noise), -255], // concrete roads, under the asphalt of the streets that cross them
     asphalt: [new GeoBuilder(), grainMaterial(0, noise), -250],
     concrete: [new GeoBuilder(), grainMaterial(1, noise), -240],
     pavers: [new GeoBuilder(), grainMaterial(2, noise), -235],
@@ -242,7 +243,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     if (l.kind === 'crossing') continue;
     if (l.kind === 'road' || l.kind === 'service') {
       if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
-      if (l.kind === 'road' && /concrete/.test(l.surface || '')) strip(layers.concrete[0], pts, l.w, colors.roadConcrete);
+      if (l.kind === 'road' && /concrete/.test(l.surface || '')) strip(layers.slab[0], pts, l.w, colors.roadConcrete);
       else strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
       continue;
     }
@@ -266,7 +267,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     if (name === 'joints') jointTiles = mesh.children;
   }
   // Palette tints for the road and path layers, from their realistic colours.
-  const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
+  const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], slab: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
   const farBase = colors.base.clone();
   let sunKey = sunDir ? sunDir.toArray().join() : '';
   let lawnCanvas = null;

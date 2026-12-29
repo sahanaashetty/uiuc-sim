@@ -178,7 +178,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   const group = new THREE.Group();
   group.name = 'trees';
   const circles = [];
-  if (!trees.length) return { group, circles, triangles: 0, update() {} };
+  if (!trees.length) return { group, circles, triangles: 0, foliageTriangles: 0, update() {}, setFoliage() {}, setPalette() {}, setLook() {} };
 
   const many = trees.length > 2500;
   const low = quality !== 'high';
@@ -350,7 +350,7 @@ function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simp
 
   // Trunk with a root flare.
   if (!simple) wood.tube([x, 0, z], [x, 0.45, z], rt * 1.35, rt, sides.trunk, bark, { vLen });
-  wood.tube([x, simple ? 0 : 0.45, z], top, rt, rt * 0.72, sides.trunk, bark, { vLen, v0: 0.3 });
+  wood.tube([x, simple ? 0 : 0.35, z], top, rt, rt * 0.72, sides.trunk, bark, { vLen, v0: 0.3 });
 
   // Main limbs spreading into the crown, each with a side branch.
   const limbs = f.limbs + (r > 5 ? 1 : 0);

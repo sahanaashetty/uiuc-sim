@@ -421,8 +421,7 @@ const PROPS = {
     function masts({ tx, tz, w }, wAcross) {
       const nx = -tz, nz = tx;
       for (const side of [-1, 1]) {
-        const px = x + side * (nx * (w / 2 + 1.0) + tx * (wAcross / 2 + 1.6));
-        const pz = z + side * (nz * (w / 2 + 1.0) + tz * (wAcross / 2 + 1.6));
+        const [px, pz] = offRoad(ctx.lines, x + side * (nx * (w / 2 + 1.0) + tx * (wAcross / 2 + 1.6)), z + side * (nz * (w / 2 + 1.0) + tz * (wAcross / 2 + 1.6)));
         solid.cylinder(px, 0, pz, 0.13, 0.09, 5.8, 8, COL.pole);
         const reach = Math.max(2, w / 2 + 0.4);
         const ex = px - side * nx * reach, ez = pz - side * nz * reach;
@@ -653,6 +652,26 @@ const PROPS = {
 };
 
 /** Nearest road segment to (x, z) within maxD: unit direction and width. */
+/** A spot moved off any road it stands on, to 0.6 m beyond the edge. */
+export function offRoad(lines, x, z) {
+  for (let n = 0; n < 6; n++) {
+    let worst = 0, to = null;
+    for (const l of lines) {
+      if (l.kind !== 'road') continue;
+      const f = l.pts, r = l.w / 2 + 0.6;
+      for (let i = 0; i + 3 < f.length; i += 2) {
+        const dx = f[i + 2] - f[i], dz = f[i + 3] - f[i + 1];
+        const t = Math.max(0, Math.min(1, ((x - f[i]) * dx + (z - f[i + 1]) * dz) / (dx * dx + dz * dz || 1)));
+        const ox = x - f[i] - t * dx, oz = z - f[i + 1] - t * dz, d = Math.hypot(ox, oz);
+        if (d > 1e-3 && r - d > worst + 1e-3) [worst, to] = [r - d, [x + (ox / d) * (r - d), z + (oz / d) * (r - d)]];
+      }
+    }
+    if (!to) break;
+    [x, z] = to;
+  }
+  return [x, z];
+}
+
 function nearestRoad(lines, x, z, maxD, across = null) {
   let best = null;
   for (const l of lines) {

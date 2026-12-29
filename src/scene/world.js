@@ -12,6 +12,7 @@ import { buildShops, buildSigns } from './shops.js';
 import { buildGrass } from './grass.js';
 import { buildDrift } from './drift.js';
 import { makeNoiseTexture } from './textures.js';
+import { buildingFinder } from '../hud/map.js';
 import { SUN_DIR } from './sky.js';
 import { setLamps } from './painterly.js';
 import { stylizeObject, seasonOf } from './styles.js';
@@ -72,7 +73,8 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   const ensureGrass = () => {
     if (!grass) {
       grass = buildGrass({ lawn: ground.lawnMask(), frame: ground.frame, quality });
-      drift = buildDrift({ trees, lawn: grass.lawn, quality });
+      const buildingAt = buildingFinder(area.buildings);
+      drift = buildDrift({ trees, lawn: grass.lawn, indoors: (x, z) => buildingAt(x, z) >= 0, quality });
       group.add(grass.group, drift.group);
       if (weather) grass.setWind(weather);
     }

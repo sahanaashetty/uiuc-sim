@@ -28,10 +28,10 @@ export const firefliesOut = ({ season, night, rain, snow, wind = 0 }) => season 
 
 const LEAF_VERTEX = /* glsl */ `
 attribute vec3 aFrom;
+attribute vec2 aTo;    // where the wind takes it
 attribute vec4 aFall;  // when it starts, how long it falls, how long until it is gone, and a random number
 attribute vec4 aLook;  // colour and size
 uniform float uTime;
-uniform vec2 uDrift;   // m/s
 uniform float uPetal;
 varying vec2 vUv;
 varying vec3 vTint;
@@ -44,7 +44,7 @@ void main() {
 	float rnd = aFall.w * 6.2832;
 	vec3 p = aFrom;
 	p.y = mix( aFrom.y, 0.03, t ) + 0.12 * sin( a * 2.6 + rnd ) * ( 1.0 - t );
-	p.xz += uDrift * a * ( 0.7 + 0.6 * aFall.w ) + 0.55 * vec2( sin( a * 1.3 + rnd ), cos( a * 1.05 + rnd * 1.7 ) );
+	p.xz = mix( aFrom.xz, aTo, t ) + 0.55 * vec2( sin( a * 1.3 + rnd ), cos( a * 1.05 + rnd * 1.7 ) );
 	// It rocks and turns on the way down, and settles flat.
 	float air = 1.0 - smoothstep( 0.94, 1.0, t );
 	float tilt = ( 1.1 * sin( a * 2.1 + rnd ) + 0.5 ) * air + 0.12;
@@ -134,9 +134,10 @@ void main() {
  * @param {object} o
  * @param {Array} o.trees  area.trees: [x, z, form, height, crownRadius, tint]
  * @param {{ texture: THREE.Texture, frame: THREE.Vector4 }} o.lawn  where the lawns are (grass.js)
+ * @param {(x: number, z: number) => boolean} o.indoors  whether a building stands there
  * @returns {{ group, setConditions(c), update(camera, t, pixelHeight), dispose() }}
  */
-export function buildDrift({ trees, lawn, quality = 'high' }) {
+export function buildDrift({ trees, lawn, indoors = () => false, quality = 'high' }) {
   const group = new THREE.Group();
   group.name = 'drift';
   const most = quality === 'high' ? 1500 : 400;
@@ -150,14 +151,14 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
   geometry.attributes.position.array.forEach((v, i, a) => i % 3 === 1 && v === 0 && (a[i] = i < 12 ? -1e-4 : 1e-4));
   geometry.setIndex([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
   const attr = (n) => new THREE.InstancedBufferAttribute(new Float32Array(most * n), n).setUsage(THREE.DynamicDrawUsage);
-  const from = attr(3), fall = attr(4), look = attr(4);
+  const from = attr(3), to = attr(2), fall = attr(4), look = attr(4);
   geometry.setAttribute('aFrom', from);
+  geometry.setAttribute('aTo', to);
   geometry.setAttribute('aFall', fall);
   geometry.setAttribute('aLook', look);
   geometry.instanceCount = 0;
   const uniforms = {
     uTime: { value: 0 },
-    uDrift: { value: new THREE.Vector2() },
     uPetal: { value: 0 },
     uSunD: paintUniforms.uSunD,
     uLeafSun: paintUniforms.uLeafSun,
@@ -186,9 +187,11 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
   let kind = null, season = '';
   let near = []; // trees within reach of `at` that shed
   const at = new THREE.Vector3(Infinity, 0, 0);
+  const drift = new THREE.Vector2(); // m/s
+  let last = -Infinity; // when update last ran
   const C = new THREE.Color();
 
-  const drop = (i, t, midway) => {
+  const drop = (i, t, midway, tries = 4) => {
     let x, z, top, hex;
     if (near.length && (!kind.loose || R() < 0.75)) {
       const T = near[Math.floor(R() ** 1.7 * near.length)]; // the nearest trees most
@@ -206,11 +209,16 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
       hex = kind.loose[Math.floor(R() * kind.loose.length)];
     }
     const falls = top / (kind.speed * (0.8 + R() * 0.5));
+    const lands = 0.7 + 0.6 * R();
+    const [tx, tz] = [x + drift.x * falls * lands, z + drift.y * falls * lands];
+    const blocked = indoors(tx, tz) || indoors((x + tx) / 2, (z + tz) / 2);
+    if (blocked && tries) return drop(i, t, midway, tries - 1);
+    to.setXY(i, tx, tz);
     const life = falls + kind.rest[0] + R() * (kind.rest[1] - kind.rest[0]);
     from.setXYZ(i, x, top, z);
     fall.setXYZW(i, midway ? t - R() * life : t + R() * 2, falls, life, R());
     C.set(hex).multiplyScalar(0.85 + R() * 0.3);
-    look.setXYZW(i, C.r, C.g, C.b, kind.size * (0.75 + R() * 0.5));
+    look.setXYZW(i, C.r, C.g, C.b, blocked ? 0 : kind.size * (0.75 + R() * 0.5));
   };
 
   return {
@@ -225,7 +233,7 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
       flies.visible = !c.still && firefliesOut(c);
       if (!kind) return;
       const [wx, wz] = windVector(c.wind > 0.5 ? c : BREEZE);
-      uniforms.uDrift.value.set(wx, wz).multiplyScalar(kind.wind).clampLength(0, 3);
+      drift.set(wx, wz).multiplyScalar(kind.wind).clampLength(0, 3);
       uniforms.uPetal.value = kind.loose ? 1 : 0;
     },
     update(camera, t, pixelHeight) {
@@ -237,7 +245,9 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
       }
       if (!leaves.visible) return;
       const moved = Math.hypot(p.x - at.x, p.z - at.z);
-      const fresh = !(moved < REACH / 2); // just arrived: leaves are already in the air and on the ground
+      // Just arrived, or back from another tab: leaves are already in the air and on the ground.
+      const fresh = !(moved < REACH / 2) || t - last > 3;
+      last = t;
       if (fresh || moved > 6) {
         at.copy(p);
         near = shedding.filter((T) => Math.hypot(T[0] - p.x, T[1] - p.z) < REACH && (!kind.from || kind.from.includes(T[5] ?? 0)));
@@ -253,7 +263,7 @@ export function buildDrift({ trees, lawn, quality = 'high' }) {
         wrote = true;
       }
       geometry.instanceCount = count;
-      if (wrote) from.needsUpdate = fall.needsUpdate = look.needsUpdate = true;
+      if (wrote) from.needsUpdate = to.needsUpdate = fall.needsUpdate = look.needsUpdate = true;
     },
     dispose() {
       for (const m of [leaves, flies]) {
