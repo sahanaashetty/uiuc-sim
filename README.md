@@ -46,7 +46,9 @@ To add a place or change how a building looks, see [places/README.md](places/REA
 
 ## Put it online
 
-`npm run build` makes a static site in `dist/` that works on any web host, including GitHub Pages. Run `npm test` first.
+Every push to `main` is tested, built and put on GitHub Pages by [deploy.yml](.github/workflows/deploy.yml). Turn that on once, in the repository's Settings → Pages, by setting Source to GitHub Actions.
+
+For any other web host, `npm run build` makes a static site in `dist/`. `npm test` runs the tests.
 
 ## Credits
 
