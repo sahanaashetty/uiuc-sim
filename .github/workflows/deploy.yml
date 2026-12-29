@@ -7,23 +7,22 @@ on:
     branches: ['main']
   workflow_dispatch: # or start it by hand from the Actions tab
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-# One deploy at a time: a newer push replaces one that is still running.
+# One deploy at a time: a running one finishes, then the newest push goes.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact: github-pages-${{ github.run_attempt }}
     steps:
+      - name: Check that Pages is turned on
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Get the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Node
@@ -34,12 +33,37 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Set up Pages
-        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      # A name of its own for each attempt, because a second upload with the same name breaks a re-run.
       - name: Upload dist
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: dist
+
+  # Published from a job of its own, and tried twice: GitHub can take up to a minute to list a new
+  # upload, and deploy-pages looks only once (https://github.com/actions/deploy-pages/issues/451).
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.retry.outputs.page_url || steps.publish.outputs.page_url }}
+    steps:
       - name: Publish
-        id: deployment
+        id: publish
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}
+      - name: Wait a minute
+        if: steps.publish.outcome == 'failure'
+        run: sleep 60
+      - name: Publish again
+        id: retry
+        if: steps.publish.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact }}
