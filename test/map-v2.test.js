@@ -236,6 +236,19 @@ test('lane paint is cut out of junctions', () => {
   assert.deepEqual(outsideCircles([[-50, 0], [50, 0]], j), [[[-50, 0], [-7, 0]], [[7, 0], [50, 0]]]);
 });
 
+test('a street in a place file can have one width, whatever its lane tags say along it', () => {
+  const { toLatLon } = makeProjection(40, -88);
+  const way = (id, x0, x1, lanes) => ({
+    type: 'way', id, tags: { highway: 'tertiary', name: 'Green Street', lanes },
+    geometry: [x0, x1].map((x) => { const [lat, lon] = toLatLon(x, 0); return { lat, lon }; }),
+  });
+  const raw = { elements: [way(1, -60, -20, '2'), way(2, -20, 20, '3'), way(3, 20, 90, '2')] };
+  const widths = (streets) => processOverpass(raw, { center: { lat: 40, lon: -88 }, size: 200, streets }).lines.map((l) => l.w);
+  const street = { names: ['Green Street'], within: [-80, -20, 40, 20] };
+  assert.deepEqual(widths([street]), [6.6, 9.9, 6.6]);
+  assert.deepEqual(widths([{ ...street, width: 9.8 }]), [9.8, 9.8, 6.6], 'past the rectangle it keeps its own');
+});
+
 test('storefronts fill a wall without overlapping', () => {
   const wall = { len: 40, key: 'w', fronts: [{ u: 8, w: 4, name: 'A', kind: 'food' }, { u: 15, w: 4, name: 'B', kind: 'shop' }] };
   const all = fillWall(wall, true).sort((a, b) => a.u - b.u);
@@ -271,6 +284,8 @@ test('baked Green Street: storefronts, shelters, trees and signs on both sides, 
   // Fourth Street crosses Green at about x = -560, Wright at -142; the street runs along z = -180.
   const near = ([x, z]) => x > -560 && x < -142 && z > -205 && z < -160;
   const sides = (list) => [list.filter((q) => q[1] < -181).length, list.filter((q) => q[1] > -181).length];
+  const road = area.lines.filter((l) => l.kind === 'road' && l.pts.every((v, i) => (i % 2 ? v > -182 && v < -170 : v > -545 && v < -141)));
+  assert.deepEqual([road.length >= 4, ...new Set(road.map((l) => l.w))], [true, 9.8], 'its curbs run straight');
   const fronts = area.shops.filter(near), trees = area.trees.filter(near), shelters = area.props.filter((p) => p[2] === 5 && p[4] === 1 && near(p));
   for (const [what, [n, s], min] of [['storefronts', sides(fronts), 20], ['trees', sides(trees), 10], ['shelters', sides(shelters), 1], ['named signs', sides(fronts.filter((f) => f[5])), 8]])
     assert.ok(n >= min && s >= min, `${what}: ${n} north, ${s} south`);

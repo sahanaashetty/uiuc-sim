@@ -803,9 +803,15 @@ export function processOverpass(raw, opts) {
   const passages = buildings.flatMap((b) => b.passages || []);
   const through = passages.filter((p) => !p.back);
   const doors = placeDoors(entrances, buildings, r1, doorless);
+  const furnished = streets.map((st) => ({ ...st, runs: lines.filter((l) => l.kind === 'road' && (st.names || [st.name]).includes(lineNames.get(l))) }));
+  for (const st of furnished) {
+    if (!st.width) continue;
+    const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];
+    // OSM gives lane counts, not widths, so a street would step in or out where its lane tags change.
+    for (const l of st.runs) if (l.pts.every((v, i) => (i % 2 ? v >= z0 && v <= z1 : v >= x0 && v <= x1))) l.w = r1(st.width);
+  }
   addNodeCrossings(crossingNodes, lines, r1);
   trimCrossings(lines, r1);
-  const furnished = streets.map((st) => ({ ...st, runs: lines.filter((l) => l.kind === 'road' && (st.names || [st.name]).includes(lineNames.get(l))) }));
   for (const st of furnished) {
     if (!st.shelters) continue;
     const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];

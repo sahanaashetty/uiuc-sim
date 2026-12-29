@@ -36,7 +36,7 @@
   "streets": [
     {
       "name": "Green Street",
-      "note": "Campustown's shopping street, First to Wright. OSM maps its trees and stops but few of its meters, planters, banners or minor storefronts, so the bake fills those in along the curb. `shelters` puts a bus shelter at every mapped stop; OSM tags the Fourth and Sixth Street stops shelter=no.",
+      "note": "Campustown's shopping street, First to Wright. OSM maps its trees and stops but few of its meters, planters, banners or minor storefronts, so the bake fills those in along the curb. `width` keeps the curbs straight where the mapped lane count changes. `shelters` puts a bus shelter at every mapped stop; OSM tags the Fourth and Sixth Street stops shelter=no.",
       "names": [
         "East Green Street",
         "West Green Street"
@@ -47,6 +47,7 @@
         -142,
         -140
       ],
+      "width": 9.8,
       "shelters": true,
       "fronts": [
         -560,
