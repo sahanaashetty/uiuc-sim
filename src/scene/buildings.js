@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, maxInset, rng, hashString,
+  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, maxInset, rng, hashString, wallSpans,
 } from './geo.js';
 import {
   FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
@@ -267,20 +267,30 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   let triangles = B.plain.triangles;
   const facadeMats = {};
   const masonryMats = {};
+  // Painterly paints walls by their corners and tops (painterly.js, MASONRY_GLSL).
+  const walls = [...Object.values(facadeB), ...Object.values(masonryB)];
+  const spans = wallSpans(walls);
+  const wallMesh = (gb, mat, name) => {
+    const m = gb.mesh(mat, { name });
+    m?.geometry.setAttribute('wall', new THREE.BufferAttribute(spans[walls.indexOf(gb)], 3));
+    return m;
+  };
   for (const [style, gb] of Object.entries(facadeB)) {
     const t = textures[style];
     const mat = new THREE.MeshLambertMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true });
     withGlass(mat, { base: style === 'glass' || style === 'curtain' || specs[style].recipe?.mirror ? 0.34 : 0.16 });
+    mat.userData.masonry = FACADE_CLASS[style] !== 'glass';
     facadeMats[style] = mat;
     triangles += gb.triangles;
-    const m = gb.mesh(mat, { name: `facade-${style}` });
+    const m = wallMesh(gb, mat, `facade-${style}`);
     mat.userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
   for (const [style, gb] of Object.entries(masonryB)) {
     triangles += gb.triangles;
     masonryMats[style] = new THREE.MeshLambertMaterial({ map: textures[style].plainMap, vertexColors: true });
-    const m = gb.mesh(masonryMats[style], { name: `masonry-${style}` });
+    masonryMats[style].userData.masonry = true;
+    const m = wallMesh(gb, masonryMats[style], `masonry-${style}`);
     masonryMats[style].userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }

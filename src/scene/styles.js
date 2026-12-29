@@ -18,7 +18,7 @@
 
 import * as THREE from 'three';
 import { weatherUniforms, WEATHER_GLSL } from './weather.js';
-import { paintUniforms, PAINT_GLSL } from './painterly.js';
+import { paintUniforms, PAINT_GLSL, MASONRY_GLSL } from './painterly.js';
 
 // Colour targets per surface (sRGB). Each module tints its realistic colours onto these, so
 // per-building variation survives. Foliage colours are by tint group (trees.js): maple, oak,
@@ -278,7 +278,8 @@ const AERIAL_FOG = `
 
 /**
  * Gives a Lambert material the style and weather uniforms, keeping any shader patch it already has.
- * Materials that draw their own weather (the painted ground) set `userData.noSnow`.
+ * Materials that draw their own weather (the painted ground) set `userData.noSnow`; walls of brick, stone
+ * and concrete, whose geometry has a `wall` attribute (geo.js wallSpans), set `userData.masonry`.
  */
 export function stylizeMaterial(mat) {
   if (!mat?.isMeshLambertMaterial || mat.userData.styled || !STYLED_LAMBERT) return mat;
@@ -286,6 +287,7 @@ export function stylizeMaterial(mat) {
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey();
   const ownWeather = !!mat.userData.noSnow;
+  const masonry = !!mat.userData.masonry;
   mat.onBeforeCompile = function (shader, renderer) {
     prev.call(this, shader, renderer);
     Object.assign(shader.uniforms, styleUniforms, weatherUniforms, paintUniforms);
@@ -295,11 +297,17 @@ export function stylizeMaterial(mat) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${WEATHER_GLSL}\n${PAINT_GLSL}\nvarying vec3 vStyleW;\nuniform float uBrush;\nuniform float uAerial;\nuniform sampler2D uStyleNoise;`)
       .replace('#include <lights_lambert_pars_fragment>', STYLED_LAMBERT)
-      .replace('#include <color_fragment>', `#include <color_fragment>${BRUSH}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>${BRUSH}${masonry ? MASONRY_GLSL : ''}`)
       .replace('#include <fog_fragment>', AERIAL_FOG);
+    if (masonry) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec3 wall;\nvarying vec4 vWall;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n\tvWall = vec4( wall, dot( position.xz, vec2( normal.z + 0.37 * normal.x, 0.37 * normal.z - normal.x ) ) );');
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vWall;');
+    }
     if (!ownWeather) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${WEATHER_SURFACE}`);
   };
-  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}`;
+  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}${masonry ? '|masonry' : ''}`;
   return mat;
 }
 

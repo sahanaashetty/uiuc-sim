@@ -212,6 +212,66 @@ export class GeoBuilder {
 
 export const TILE = 160; // m
 
+export const NO_CORNER = 100; // added to the distance from an end of a wall that isn't an outer corner
+
+/**
+ * Where each vertex of some walls is on its wall, for paint that follows a building's shape (painterly.js):
+ * [m from the wall's one end, m from its other end, height of its top], a Float32Array for each builder.
+ * The builders hold the walls together, because one wall can be drawn in several pieces and materials:
+ * pieces that stand in the same plane and touch are one wall. Only a building's outer corners, where the
+ * next wall turns away, count as ends; at any other end the distance starts from NO_CORNER.
+ */
+export function wallSpans(builders) {
+  const planes = new Map();
+  builders.forEach(({ pos, nrm }, b) => {
+    for (let i = 0; i < pos.length; i += 9) {
+      if (Math.abs(nrm[i + 1]) > 0.2) continue; // not a wall
+      const l = Math.hypot(nrm[i], nrm[i + 2]), nx = nrm[i] / l, nz = nrm[i + 2] / l;
+      const d = pos[i] * nx + pos[i + 2] * nz;
+      const s = [0, 3, 6].map((k) => pos[i + k] * nz - pos[i + k + 2] * nx); // along the wall
+      const key = `${Math.round(nx * 500)},${Math.round(nz * 500)},${Math.round(d * 50)}`;
+      let plane = planes.get(key);
+      if (!plane) planes.set(key, (plane = { nx, nz, d, pieces: [] }));
+      plane.pieces.push({ b, i, s, s0: Math.min(...s), s1: Math.max(...s), top: Math.max(pos[i + 1], pos[i + 4], pos[i + 7]) });
+    }
+  });
+
+  const walls = [];
+  const ends = new Map(); // the walls that end at each corner
+  const cornerAt = ({ nx, nz, d }, s) => `${Math.round((nx * d + nz * s) * 20)},${Math.round((nz * d - nx * s) * 20)}`;
+  for (const plane of planes.values()) {
+    plane.pieces.sort((p, q) => p.s0 - q.s0);
+    let wall = null;
+    for (const p of plane.pieces) {
+      if (!wall || p.s0 > wall.s1 + 0.3) walls.push((wall = { ...plane, s0: p.s0, s1: p.s1, pieces: [] }));
+      wall.s1 = Math.max(wall.s1, p.s1);
+      wall.pieces.push(p);
+    }
+  }
+  for (const w of walls) for (const s of [w.s0, w.s1]) {
+    const key = cornerAt(w, s);
+    if (!ends.has(key)) ends.set(key, []);
+    ends.get(key).push(w);
+  }
+
+  const out = builders.map(({ pos }) => new Float32Array(pos.length).fill(NO_CORNER));
+  for (const w of walls) {
+    // `away`: +1 at the far end, -1 at the near one. 27 degrees or more is a corner; less is a curved wall.
+    const corner = (s, away) => ends.get(cornerAt(w, s)).some((o) => (o.nx * w.nz - o.nz * w.nx) * away > 0.45);
+    const near = corner(w.s0, -1) ? 0 : NO_CORNER, far = corner(w.s1, 1) ? 0 : NO_CORNER;
+    for (const p of w.pieces) {
+      // The top of whatever stands over most of this piece, so a low wing beside a tower has its own.
+      let top = p.top;
+      for (const q of w.pieces) {
+        if (q.s0 > p.s1) break;
+        if (q.top > top && Math.min(p.s1, q.s1) - Math.max(p.s0, q.s0) >= 0.5 * (p.s1 - p.s0)) top = q.top;
+      }
+      p.s.forEach((s, k) => out[p.b].set([s - w.s0 + near, w.s1 - s + far, top], p.i + k * 3));
+    }
+  }
+  return out;
+}
+
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm3 = (a) => {
   const l = Math.hypot(a[0], a[1], a[2]) || 1;

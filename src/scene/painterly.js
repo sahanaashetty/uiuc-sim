@@ -57,6 +57,40 @@ uniform float uCloudShadow;
 uniform vec2 uCloudOff;
 #endif`;
 
+/**
+ * GLSL for brick, stone and concrete (materials with `userData.masonry`; geo.js wallSpans makes vWall:
+ * m from both ends of the wall, the height of its top, m along the plane it stands in). A wall is laid in
+ * the way a background painter would: broad patches of warmer and cooler colour under long flat dabs,
+ * earthy near the ground, sun-faded toward the top. Close up, a few bricks (or blocks of stone) are picked
+ * out, most of them toward the outer corners, which are chipped and worn light course by course. Window glass, the only thing in the
+ * painted textures that is bluer than it is red, stays clean.
+ */
+export const MASONRY_GLSL = /* glsl */ `
+	if ( uPaint > 0.5 ) {
+		vec2 q = vec2( vWall.w, vStyleW.y );
+		vec3 raw = sampledDiffuseColor.rgb;
+		vec3 c = diffuseColor.rgb;
+		float broad = texture2D( uStyleNoise, q * vec2( 0.019, 0.027 ) ).r;
+		float dabs = texture2D( uStyleNoise, q * vec2( 0.052, 0.17 ) + 0.37 ).r;
+		c *= mix( vec3( 0.85, 0.87, 1.04 ), vec3( 1.17, 1.05, 0.86 ), smoothstep( 0.34, 0.66, broad ) );
+		c *= 0.91 + 0.18 * smoothstep( 0.42, 0.58, dabs );
+		c *= mix( vec3( 1.16, 0.97, 0.76 ), vec3( 1.0 ), smoothstep( 0.0, 5.0, vStyleW.y + 5.0 * ( broad - 0.5 ) ) );
+		float faded = smoothstep( vWall.z - clamp( vWall.z * 0.6, 2.5, 10.0 ), vWall.z, vStyleW.y + 4.0 * ( dabs - 0.5 ) );
+		c = mix( c, mix( vec3( dot( c, vec3( 0.3, 0.55, 0.15 ) ) ), c, 0.72 ) * vec3( 1.42, 1.34, 1.22 ), faded );
+
+		float course = raw.r > 1.35 * raw.g ? 0.15 : 0.45; // m, brick or stone
+		float row = floor( q.y / course );
+		float px = fwidth( q.x ) + fwidth( q.y );
+		float edge = min( vWall.x, vWall.y );
+		float pick = fract( sin( dot( vec2( floor( q.x / ( 2.7 * course ) + 0.5 * mod( row, 2.0 ) ), row ), vec2( 12.99, 78.23 ) ) ) * 4375.85 );
+		float some = max( smoothstep( 0.46, 0.58, dabs ), 0.8 - 0.4 * edge ); // more of them toward the corners
+		c *= 1.0 + ( step( 0.86, pick ) * 0.15 - step( pick, 0.1 ) * 0.13 ) * some * ( 1.0 - smoothstep( 0.15, 0.6, px / course ) );
+		float chip = 0.03 + 0.3 * smoothstep( 0.4, 0.64, textureLod( uStyleNoise, vec2( row * 0.137, vWall.z * 0.31 ), 0.0 ).r );
+		c = mix( c, c * 1.35 + vec3( 0.1, 0.08, 0.055 ), 0.6 * ( 1.0 - smoothstep( chip - px, chip + px, edge ) ) );
+
+		diffuseColor.rgb = mix( c, diffuseColor.rgb, smoothstep( 0.0, 0.08, raw.b - raw.r ) );
+	}`;
+
 /** GLSL: lawnColor(noise, xz) blends the four lawn colours in patches tens of metres wide. */
 export const LAWN_GLSL = /* glsl */ `
 uniform vec3 uLawnColors[ 4 ];
