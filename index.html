@@ -2,123 +2,122 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <meta name="description" content="Walk any place in 3D, built from OpenStreetMap data." />
-    <title>Walk the Map</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="description" content="Walk around the UIUC campus, or any other place, in 3D. Built from OpenStreetMap data." />
+    <meta name="theme-color" content="#13294b" />
+    <title>UIUC Campus in 3D</title>
     <link rel="icon" href="/favicon.svg" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
-  <body>
-    <canvas id="scene" tabindex="0" aria-label="3D view. Use W A S D to move and arrow keys to look."></canvas>
+  <body data-mode="start">
+    <canvas id="scene" tabindex="-1" role="img" aria-label="3D view. W A S D to walk, arrow keys to look around, M for the map."></canvas>
 
-    <div id="crosshair" aria-hidden="true"></div>
-
-    <header id="topbar">
-      <div class="place">
-        <span id="place-name">Loading…</span>
-        <span id="weather-chip" hidden></span>
-        <span id="status" role="status" aria-live="polite"></span>
+    <!-- Where you start. -->
+    <section id="overlay" aria-labelledby="start-title">
+      <h1 id="start-title">UIUC Campus</h1>
+      <p id="start-text">Walk around campus in 3D: the buildings, streets, paths and trees, at their real size.</p>
+      <div class="actions">
+        <button id="btn-start" type="button" class="primary" disabled>Loading the campus…</button>
+        <button id="btn-pick" type="button" disabled>Pick a spot on the map</button>
       </div>
-      <form id="search" autocomplete="off" role="search">
-        <label class="sr-only" for="search-input">Search a building here, or any place or address</label>
-        <input id="search-input" type="search" list="building-names" placeholder="Search a building or any address  ( / )" />
-        <datalist id="building-names"></datalist>
-        <button type="submit">Go</button>
-      </form>
-    </header>
+      <div class="choices" role="radiogroup" aria-label="Look" data-choices="style"></div>
+      <p class="how desktop-only"><b>W A S D</b> to walk, the mouse to look around, <b>Shift</b> to run, <b>M</b> for the map</p>
+      <p class="how touch-only">Left stick to walk, drag anywhere else to look around, tap the small map to go somewhere</p>
+    </section>
 
-    <canvas id="minimap" title="Minimap: click to change zoom" aria-label="Minimap"></canvas>
-
-    <!-- Render style switcher (keys 1, 2, 3); main.js fills in a button per style. -->
-    <div id="style-switch" role="group" aria-label="Render style"></div>
-
-    <div id="label" hidden aria-live="polite">
-      <div class="name"></div>
-      <div class="meta"></div>
+    <!-- Over the view: the whole campus in the corner, and the name of the building you're facing. -->
+    <div id="hud">
+      <div id="crosshair" aria-hidden="true"></div>
+      <button id="corner" type="button" aria-label="Open the map" disabled>
+        <canvas id="minimap"></canvas>
+        <span class="caption"><span id="where">Loading…</span><span class="desktop-only soft">M to open</span></span>
+        <span id="weather-chip" class="soft" hidden></span>
+      </button>
+      <div id="label" hidden>
+        <div class="name"></div>
+        <div class="meta"></div>
+      </div>
+      <div id="touch-ui" hidden>
+        <div id="joystick"><div id="knob"></div></div>
+        <div id="touch-buttons">
+          <button id="btn-up" type="button" hidden>Up</button>
+          <button id="btn-down" type="button" hidden>Down</button>
+          <button id="btn-jump" type="button">Jump</button>
+          <button id="btn-fly" type="button" aria-pressed="false">Fly</button>
+        </div>
+      </div>
     </div>
 
-    <div id="toolbar">
-      <button id="btn-fly" title="Fly / overview (F)" aria-pressed="false">Fly <kbd>F</kbd></button>
-      <button id="btn-night" title="Time of day (N: day, golden hour, night)" aria-pressed="false">Day <kbd>N</kbd></button>
-      <button id="btn-weather" title="Weather: clear or live (R)">Clear <kbd>R</kbd></button>
-      <button id="btn-link" title="Copy a link to this spot">Copy link</button>
-      <button id="btn-menu" title="Menu (Esc)">Menu</button>
-    </div>
+    <!-- The map fills the window; the 3D view moves into the panel, above the settings. -->
+    <main id="mapview" tabindex="-1" aria-label="Map" hidden>
+      <div id="map">
+        <canvas id="map-canvas" aria-label="Map of the area. Arrow keys move it, plus and minus zoom. Use the search box to go to a building."></canvas>
+        <form id="search" role="search" autocomplete="off">
+          <label class="sr-only" for="search-input">Find a building here, or any place or address</label>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="M12.8 12.8 17.5 17.5" /></svg>
+          <input id="search-input" type="text" role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list" placeholder="Find a building, or any address" enterkeyhint="go" spellcheck="false" />
+          <ul id="search-list" role="listbox" aria-label="Matches" hidden></ul>
+        </form>
+        <div id="map-card" hidden>
+          <div class="name"></div>
+          <div class="meta soft"></div>
+          <button type="button" class="primary">Walk here</button>
+        </div>
+        <div id="map-tools" role="group" aria-label="Map view">
+          <button id="btn-in" type="button" aria-label="Zoom in"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" /></svg></button>
+          <button id="btn-out" type="button" aria-label="Zoom out"><svg viewBox="0 0 20 20"><path d="M4 10h12" /></svg></button>
+          <button id="btn-me" type="button" aria-label="Show where I am"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="5" /><path d="M10 2v3M10 15v3M2 10h3M15 10h3" /></svg></button>
+        </div>
+      </div>
 
+      <aside id="panel" aria-label="3D view and settings">
+        <div id="live"></div>
+        <div id="panel-head">
+          <h2 id="place-name">UIUC Campus</h2>
+          <p id="here" class="soft"></p>
+          <button id="btn-back" type="button" class="solid"><span>Back to walking</span><span class="desktop-only">M</span></button>
+          <button id="btn-home" type="button" class="plain" hidden></button>
+        </div>
+        <div id="settings">
+          <div class="row"><span id="l-look">Look</span><div class="choices" role="radiogroup" aria-labelledby="l-look" data-choices="style"></div></div>
+          <div class="row" id="season" hidden><span id="l-season">Season</span><div class="choices" role="radiogroup" aria-labelledby="l-season" data-choices="season"></div></div>
+          <div class="row"><span id="l-time">Time</span><div class="choices" role="radiogroup" aria-labelledby="l-time" data-choices="time"></div></div>
+          <div class="row">
+            <span id="l-weather">Weather</span>
+            <div>
+              <div class="choices" role="radiogroup" aria-labelledby="l-weather" data-choices="weather"></div>
+              <p id="weather-now" class="soft" hidden></p>
+            </div>
+          </div>
+          <hr />
+          <label class="row"><span>Speed</span><span class="slide"><input type="range" id="opt-move" min="0.5" max="20" step="0.25" value="1" /><output id="opt-move-val" for="opt-move">1×</output></span></label>
+          <label class="row"><span>Turning</span><span class="slide"><input type="range" id="opt-sens" min="0.5" max="2.5" step="0.1" value="1" /><output id="opt-sens-val" for="opt-sens">1×</output></span></label>
+          <div class="row"><span></span><div class="checks">
+            <label><input type="checkbox" id="opt-reduced" /> Reduce motion</label>
+            <label><input type="checkbox" id="opt-fps" /> Frame rate</label>
+          </div></div>
+          <hr />
+          <dl class="keys desktop-only">
+            <dt>W A S D</dt><dd>Walk, with <b>Shift</b> to run</dd>
+            <dt>Space</dt><dd>Jump</dd>
+            <dt>F</dt><dd>Fly: <b>Space</b> up, <b>C</b> down, <b>F</b> to land</dd>
+            <dt>1 2 3</dt><dd>Look</dd>
+            <dt>N</dt><dd>Time of day</dd>
+            <dt>R</dt><dd>Live weather</dd>
+            <dt>/</dt><dd>Search</dd>
+          </dl>
+          <button id="btn-link" type="button" class="plain">Copy a link to this spot</button>
+        </div>
+      </aside>
+    </main>
+
+    <div id="status" role="status" aria-live="polite"></div>
     <div id="fps" hidden></div>
 
-    <div id="touch-ui" hidden>
-      <div id="joystick"><div id="knob"></div></div>
-      <button id="btn-jump" aria-label="Jump">Jump</button>
-      <div id="fly-buttons" hidden>
-        <button id="btn-up" aria-label="Fly up">▲</button>
-        <button id="btn-down" aria-label="Fly down">▼</button>
-      </div>
-    </div>
-
     <footer id="attribution">
-      © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<span id="weather-credit" hidden>
-      · Weather by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a></span>
+      © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors<span id="weather-credit" hidden>,
+      weather by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></span>
     </footer>
-
-    <div id="overlay" role="dialog" aria-modal="true" aria-labelledby="overlay-title">
-      <div class="panel">
-        <h1 id="overlay-title">Walk the Map</h1>
-        <p class="lede" id="overlay-sub">Real buildings, paths and green space from OpenStreetMap, in 3D.</p>
-        <button id="btn-start" class="primary" disabled>Loading map…</button>
-
-        <div class="controls desktop-only">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> walk</div>
-          <div><span class="mouse">Mouse</span> or <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> look</div>
-          <div><kbd>Shift</kbd> run &nbsp; <kbd>Space</kbd> jump</div>
-          <div><kbd>F</kbd> fly / overview, then <kbd>Space</kbd>/<kbd>C</kbd> up and down</div>
-          <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> render style &nbsp; <kbd>N</kbd> day, golden hour, night &nbsp; <kbd>R</kbd> live weather</div>
-          <div><kbd>/</kbd> search &nbsp; <kbd>Esc</kbd> menu</div>
-        </div>
-        <div class="controls touch-only">
-          <div>Left stick to walk (push all the way to run), Jump button to jump</div>
-          <div>Drag anywhere else to look around</div>
-          <div>The buttons under the map switch the render style</div>
-        </div>
-
-        <div class="places">
-          <span>Places:</span>
-          <button data-place="uiuc-quad">UIUC Main Quad</button>
-        </div>
-
-        <fieldset class="styles">
-          <legend>Style</legend>
-          <label><input type="radio" name="style" value="realistic" checked /> Realistic</label>
-          <label><input type="radio" name="style" value="painterly" /> Painterly</label>
-          <label><input type="radio" name="style" value="lifesim" /> Life-sim</label>
-        </fieldset>
-
-        <fieldset class="styles weather">
-          <legend>Weather</legend>
-          <label><input type="radio" name="weather" value="clear" checked /> Clear</label>
-          <label title="The real weather here now, from Open-Meteo; updates every 10 minutes"><input type="radio" name="weather" value="live" /> Live</label>
-          <label><input type="radio" name="weather" value="cloudy" /> Cloudy</label>
-          <label><input type="radio" name="weather" value="rain" /> Rain</label>
-          <label><input type="radio" name="weather" value="storm" /> Storm</label>
-          <label><input type="radio" name="weather" value="snow" /> Snow</label>
-          <label><input type="radio" name="weather" value="fog" /> Fog</label>
-        </fieldset>
-
-        <fieldset class="styles" id="season" hidden>
-          <legend>Season in Painterly</legend>
-          <label><input type="radio" name="season" value="fall" checked /> Fall</label>
-          <label><input type="radio" name="season" value="summer" /> Summer</label>
-          <label><input type="radio" name="season" value="spring" /> Spring</label>
-        </fieldset>
-
-        <div class="options">
-          <label><input type="checkbox" id="opt-reduced" /> Reduce motion</label>
-          <label><input type="checkbox" id="opt-fps" /> Show FPS</label>
-          <label>Look speed <input type="range" id="opt-sens" min="0.5" max="2.5" step="0.1" value="1" /></label>
-          <label>Move speed <input type="range" id="opt-move" min="0.5" max="20" step="0.25" value="1" /> <output id="opt-move-val" for="opt-move">1×</output></label>
-        </div>
-      </div>
-    </div>
 
     <script type="module" src="/src/main.js"></script>
   </body>

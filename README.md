@@ -1,8 +1,8 @@
 # Walk the Map
 
-Walk around the University of Illinois campus (UIUC) in 3D, in your browser. It's built from OpenStreetMap data, so you can also search for any other address and walk around there.
+Walk around the University of Illinois campus (UIUC) in 3D, in your browser: **[open it here](https://sahanaashetty.github.io/uiuc-sim/)**. It's built from OpenStreetMap data, so you can also search for any other address and walk around there.
 
-## Run it
+## Run it yourself
 
 You need [Node.js](https://nodejs.org/) 22.12 or newer.
 
@@ -21,13 +21,13 @@ Then open the address it prints, usually http://localhost:5173.
 | Mouse or arrow keys | Look around |
 | `Shift` / `Space` | Run / jump |
 | `F` | Fly (`Space` goes up, `C` goes down) |
+| `M` or `Esc` | Open the map: click a building to go there, or change the look, time, weather and speed |
+| `/` | Search for a building or address |
 | `1` `2` `3` | Change the look |
 | `N` | Day, golden hour or night |
 | `R` | Clear or live weather |
-| `/` | Search for a building or address |
-| `Esc` | Menu (more weather, seasons, move speed) |
 
-On a phone, walk with the left stick and drag anywhere else to look.
+On a phone, walk with the left stick, drag anywhere else to look, and tap the small map to open it.
 
 ## What's in it
 

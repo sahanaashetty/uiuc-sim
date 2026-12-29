@@ -13,7 +13,7 @@ On this page: [Add a place](#add-a-place) · [Fill gaps in the map](#fill-gaps-i
 2. Optionally add `defaults` (a look for every building of an OSM `building=*` type) and `overrides` (looks for single buildings, [below](#change-a-building)).
 3. Run `node scripts/bake.mjs places/<id>.json`. It downloads the map data and writes `public/data/<id>.json`. `--save-raw <file>` keeps the download, and `--raw <file>` bakes from it without asking the servers again.
 4. In Champaign County, run `node scripts/heights.mjs places/<id>.json --raw <file>` before the bake to measure building heights from LiDAR.
-5. Add the place to `PRELOADED` in [src/data/source.js](../src/data/source.js) and a button in [index.html](../index.html).
+5. Add the place to `PRELOADED` in [src/data/source.js](../src/data/source.js). You can then find it by name in the search box, or open it with `#place=<id>` at the end of the address.
 
 To see which plain-looking buildings matter most, list walking `routes` (`{ "name", "pts": [[x, z], …] }`) and run `node scripts/visibility.mjs places/<id>.json`. It ranks them by how much of the view they fill.
 
@@ -146,10 +146,11 @@ What the bake writes to `public/data/<id>.json`, and what a live search builds i
   buildings: [{ id: 'way/123', name, h, min?, canopy?, outer: [...], holes?: [[...]],
                 use?, mat?, col?, roof?, roofCol?, roofMat?, roofH?, eave?, floors?, hasParts?, look?,
                 hFrom?,                                    // 'default' when the height is a guess
+                known?,                                    // 1 when it's on Wikipedia or Wikidata: named first on the map
                 passages?: [{ a, b, w, h, pa?, pb?, col?, rows?, jamb?, back? }] }], // openings from a: [x, z] to b, w wide, h high; pa, pb: [width, depth] porches; col, rows: columns; jamb: plain wall beside it; back: a niche's back wall
   parts:     [/* building:part shapes, same fields, plus over? (drawn over a visible outline) or roofOnly? */],
-  areas:     [{ kind: 'grass' | 'pitch' | 'shrub' | 'wood' | 'farmland' | 'sand' | 'dirt' | 'parking' | 'paved' | 'water', outer, holes?, surface? }],
-  lines:     [{ kind: 'road' | 'service' | 'path' | 'cycle' | 'steps' | 'crossing', w, pts: [...], cls?, oneway?, lanes?, style?, surface?,
+  areas:     [{ kind: 'grass' | 'pitch' | 'shrub' | 'wood' | 'farmland' | 'sand' | 'dirt' | 'parking' | 'paved' | 'water', outer, holes?, surface?, name? }],
+  lines:     [{ kind: 'road' | 'service' | 'path' | 'cycle' | 'steps' | 'crossing', w, pts: [...], cls?, oneway?, lanes?, style?, surface?, name?,
                 bike?: [left, right], ramps? }],           // bike: 1 a painted lane, 2 shared; ramps: [x, z, dx, dz, …] at a crosswalk's ends
   trees:     [[x, z, form, height, crownRadius, tint]],   // forms: oval, spreading, vase, columnar, small, conical
   props:     [[x, z, kind, yaw, extra]],                   // kind indexes PROP_KINDS in process.js

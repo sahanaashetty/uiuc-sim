@@ -607,6 +607,7 @@ export function processOverpass(raw, opts) {
       const group = el.type === 'way' ? groupOf.get(el.id)?.tags.name : null;
       const label = override?.name || tags.name || group || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
       if (label) b.name = label;
+      if (!isPart && (tags.wikidata || tags.wikipedia)) b.known = 1; // well known, so named first on the map
       if (override?.doors === false) doorless.add(b);
       if (!isPart && tags.building !== 'yes') b.use = tags.building;
       const mat = override?.material || tags['building:material'] || tags['building:facade:material'];
@@ -768,6 +769,7 @@ export function processOverpass(raw, opts) {
         if (s.holes.length) a.holes = s.holes.map(flat);
         if (tags.surface) a.surface = tags.surface;
         if (ak === 'water' && tags.water) a.water = tags.water;
+        if (tags.name && /^(grass|pitch|wood|shrub)$/.test(ak)) a.name = tags.name; // quads, parks and fields, for the map
         areas.push(a);
         if (ak === 'wood') scatterTrees(s, trees, nearPt, r1);
       }
@@ -797,6 +799,7 @@ export function processOverpass(raw, opts) {
       }
       if (tags.surface) line.surface = tags.surface;
       if (tags.bridge && tags.bridge !== 'no') line.bridge = 1;
+      if (tags.name && (lk.kind === 'road' || tags.highway === 'pedestrian')) line.name = tags.name; // street names, for the map
       lines.push(line);
       if (tags.name) lineNames.set(line, tags.name);
     }

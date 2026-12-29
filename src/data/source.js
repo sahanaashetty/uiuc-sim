@@ -3,7 +3,7 @@
 
 import { bboxAround, overpassQuery, processOverpass } from '../osm/process.js';
 
-export const PRELOADED = [{ id: 'uiuc-quad', name: 'UIUC Main Quad', file: 'data/uiuc-quad.json' }];
+export const PRELOADED = [{ id: 'uiuc-quad', name: 'UIUC Campus', file: 'data/uiuc-quad.json' }];
 
 // Public Overpass servers, all CORS-enabled. They are often slow or briefly
 // down, so the client falls back between them (see fetchOverpass).
@@ -16,7 +16,7 @@ const HEDGE_AFTER_MS = 12000; // if a server hasn't answered by then, also ask t
 const SERVER_TIMEOUT_MS = 90000;
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 const AREA_SIZE = 1000;
-const CACHE_VERSION = 2; // bump when the processed area format changes
+const CACHE_VERSION = 3; // bump when the processed area format changes
 
 export async function loadPreloaded(id) {
   const p = PRELOADED.find((x) => x.id === id) || PRELOADED[0];

@@ -9,6 +9,9 @@ import { Precipitation, PRESETS, CLEAR, WEATHER_MODES, applyWeatherUniforms, fet
 import { Collider, viewpointFor } from './collision.js';
 import { Player, RADIUS } from './controls/player.js';
 import { Minimap } from './hud/minimap.js';
+import { BigMap } from './hud/bigmap.js';
+import { SearchBox } from './hud/search.js';
+import { buildingFinder, mapShapes, placeFinder, topHeights } from './hud/map.js';
 import { BuildingLabel } from './hud/label.js';
 import { PRELOADED, loadPreloaded, geocode, loadLiveArea } from './data/source.js';
 import { makeProjection } from './osm/process.js';
@@ -42,13 +45,25 @@ const precip = new Precipitation(scene, { quality });
 
 const player = new Player(camera, canvas, { touch: isTouch });
 const minimap = new Minimap($('minimap'));
+const bigmap = new BigMap({ el: $('map'), canvas: $('map-canvas'), card: $('map-card'), onGo: goTo });
 const label = new BuildingLabel($('label'), camera);
+const searchBox = new SearchBox({
+  form: $('search'), input: $('search-input'), list: $('search-list'),
+  onFocus: () => bigmap.letGo(),
+  onActive: (name) => bigmap.show(name),
+  onBuilding: goToName,
+  onElsewhere: findElsewhere,
+  onType: () => say(''),
+});
 
 const state = {
   area: null,
   world: null,
   collider: null,
   proj: null,
+  buildingAt: null, // (x, z) -> index in area.buildings, or -1
+  spotAt: null, // (x, z) -> the quad or street there, or ''
+  heights: null, // of area.buildings, to the top of each
   time: 'day', // 'day', 'golden' (hour) or 'night'
   night: false,
   loading: false,
@@ -59,10 +74,13 @@ const state = {
   elsewhere: null, // the other styles' time and weather while Painterly is on
 };
 
-function setStatus(text, isError = false) {
-  const el = $('status');
-  el.textContent = text || '';
-  el.classList.toggle('error', isError);
+let sayTimer = 0;
+/** A short message over the view, or under the search box while the map is open. ms 0: it stays. */
+function say(text, { error = false, ms = 2500 } = {}) {
+  clearTimeout(sayTimer);
+  $('status').textContent = text;
+  $('status').classList.toggle('error', error);
+  if (text && ms) sayTimer = setTimeout(say, ms, '');
 }
 
 /** Replaces the current scene with a new area and places the player. */
@@ -87,20 +105,30 @@ function showArea(area, spawn) {
   state.collider = new Collider(area.buildings, world.obstacles);
   state.proj = makeProjection(area.center.lat, area.center.lon);
   player.collider = state.collider;
-  label.setTarget(world.pick.mesh, world.pick.buildingAt, area.buildings);
-  minimap.setArea(area);
+  state.buildingAt = buildingFinder(area.buildings);
+  state.spotAt = placeFinder(area);
+  state.heights = topHeights(area);
+  const shapes = mapShapes(area);
+  minimap.setArea(area, shapes);
+  bigmap.setArea(area, { shapes, heights: state.heights, spotAt: state.spotAt });
+  label.setTarget(world.pick.mesh, world.pick.buildingAt, area.buildings, state.heights);
   env.invalidate();
   applyLighting();
   refreshLiveWeather(); // live weather follows the area
 
-  const s = spawn || area.spawn || { x: 0, z: 0, yaw: 0 };
-  const [x, z] = state.collider.findFree(s.x, s.z, RADIUS);
-  player.placeAt(x, z, s.yaw);
+  // Looked up from elsewhere, a building is the middle of its own area: start in front of it, not against its wall.
+  const middle = spawn || area.spawn ? -1 : state.buildingAt(0, 0);
+  if (middle >= 0) faceBuilding(middle);
+  else {
+    const s = spawn || area.spawn || { x: 0, z: 0, yaw: 0 };
+    const [x, z] = state.collider.findFree(s.x, s.z, RADIUS);
+    player.placeAt(x, z, s.yaw);
+  }
 
-  $('place-name').textContent = area.name;
-  document.title = `${area.name} · Walk the Map`;
-  const names = [...new Set(area.buildings.map((b) => b.name).filter(Boolean))].sort();
-  $('building-names').replaceChildren(...names.map((n) => Object.assign(document.createElement('option'), { value: n })));
+  $('place-name').textContent = $('start-title').textContent = area.name;
+  $('btn-home').hidden = area.id === PRELOADED[0].id;
+  document.title = `${area.name} in 3D`;
+  searchBox.setNames([...bigmap.buildingNames, ...PRELOADED.filter((p) => p.id !== area.id).map((p) => p.name)]);
   console.info(
     `scene built in ${Math.round(performance.now() - t0)} ms: ${area.buildings.length} buildings, ${(area.trees || []).length} trees, ` +
       `${(area.props || []).length} props, ${world.triangles} triangles`,
@@ -112,69 +140,71 @@ function showArea(area, spawn) {
 
 async function openPreloaded(id, spawn) {
   state.loading = true;
-  setStatus('Loading…');
   try {
-    const area = await loadPreloaded(id);
-    showArea(area, spawn);
-    setStatus('');
+    showArea(await loadPreloaded(id), spawn);
+    return true;
   } catch (err) {
-    setStatus(err.message, true);
+    say(err.message, { error: true, ms: 0 });
+    return false;
   } finally {
     state.loading = false;
-    readyToStart();
+    ready();
   }
 }
 
 async function openLive(target, spawn) {
   state.loading = true;
-  const t0 = performance.now();
   try {
-    const area = await loadLiveArea(target, (s) => setStatus(s));
-    showArea(area, spawn);
-    setStatus(`Loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`);
-    setTimeout(() => setStatus(''), 4000);
+    showArea(await loadLiveArea(target, (s) => say(s, { ms: 0 })), spawn);
+    say('');
     return true;
   } catch (err) {
-    setStatus(err.message, true);
+    say(err.message, { error: true, ms: 0 });
     return false;
   } finally {
     state.loading = false;
-    readyToStart();
+    ready();
   }
 }
 
-/** Search: a building in the current area first (instant), otherwise any place via geocoding. */
-async function search(query) {
-  query = query.trim();
-  if (!query || state.loading) return;
-  const q = query.toLowerCase();
-  const named = state.area ? state.area.buildings.filter((b) => b.name) : [];
-  const match =
-    named.find((b) => b.name.toLowerCase() === q) ||
-    named.filter((b) => b.name.toLowerCase().includes(q)).sort((a, b) => a.name.length - b.name.length)[0];
-  if (match) {
-    const v = viewpointFor(match, state.collider, RADIUS);
-    player.placeAt(v.x, v.z, v.yaw);
-    setStatus(`Facing ${match.name}`);
-    setTimeout(() => setStatus(''), 4000);
-    return true;
-  }
-  const pre = PRELOADED.find((p) => p.name.toLowerCase().includes(q));
-  if (pre) {
-    await openPreloaded(pre.id);
-    return true;
-  }
-  setStatus('Finding place…');
+/** Any place in the world, by its name or address. Resolves to whether it was found and loaded. */
+async function findElsewhere(text) {
+  if (state.loading) return false;
   state.loading = true;
+  say('Finding the place…', { ms: 0 });
   try {
-    const target = await geocode(query);
-    state.loading = false;
-    return await openLive(target);
+    if (!(await openLive(await geocode(text)))) return false;
+    walk();
+    return true;
   } catch (err) {
-    state.loading = false;
-    setStatus(err.message, true);
+    say(err.message, { error: true, ms: 0 });
     return false;
+  } finally {
+    state.loading = false;
   }
+}
+
+// ---------- going to a spot ----------
+
+function faceBuilding(index) {
+  const b = { ...state.area.buildings[index], h: state.heights[index] }; // all of it in view
+  const v = viewpointFor(b, state.collider, RADIUS);
+  player.placeAt(v.x, v.z, v.yaw);
+}
+
+/** From the map: a building's index, or -1 and a spot. */
+function goTo({ index, x, z }) {
+  if (index >= 0) faceBuilding(index);
+  else player.placeAt(...state.collider.findFree(x, z, RADIUS));
+  walk();
+}
+
+/** From the search box: a building here, or the way back to a preloaded place. */
+async function goToName(name) {
+  const index = state.area.buildings.findIndex((b) => b.name === name);
+  if (index >= 0) return goTo({ index });
+  const place = PRELOADED.find((p) => p.name === name);
+  if (await openPreloaded(place.id)) walk();
 }
 
 // ---------- shareable links:  #at=lat,lon,heading&q=name ----------
@@ -218,196 +248,247 @@ async function boot() {
   await openPreloaded(id, spawn);
 }
 
-// ---------- UI ----------
+// ---------- the start, walking, and the map ----------
+//
+// 'start': a sign over the view. 'walk'. 'map': the map fills the window and the view moves into its
+// side panel, above the settings, so you see what each one does. The two swap places.
 
-const overlay = $('overlay');
-let hadLock = false;
-let searchFocusPending = false;
+let mode = 'start';
+let moving = null; // the view, on its way from one to the other
+let unlockedAt = -Infinity; // when Esc last freed the pointer
+let lockTimer = 0;
 
-function readyToStart() {
-  const btn = $('btn-start');
-  btn.disabled = !state.area;
-  btn.textContent = state.area ? (player.enabled || hadLock ? 'Resume' : 'Start walking') : 'Loading map…';
-  $('overlay-sub').textContent = state.area
-    ? `${state.area.name}: ${state.area.buildings.length} buildings from OpenStreetMap.`
-    : 'Real buildings, paths and green space from OpenStreetMap, in 3D.';
+function setMode(next) {
+  mode = document.body.dataset.mode = next;
+  $('overlay').hidden = mode !== 'start';
+  $('hud').hidden = mode === 'map';
+  $('touch-ui').hidden = !isTouch || mode !== 'walk';
+  if (mode !== 'walk') label.show(null);
 }
 
-function start() {
-  if (!state.area) return;
-  overlay.hidden = true;
+/** The start screen's buttons, once there is something to walk around in (or there isn't). */
+function ready() {
+  const ok = !!state.area;
+  $('btn-start').textContent = ok ? 'Start walking' : 'Try again';
+  $('btn-start').disabled = false;
+  $('btn-pick').disabled = $('corner').disabled = !ok;
+}
+
+function walk() {
+  if (!state.area || mode === 'walk') return;
+  const fromMap = mode === 'map';
+  $('btn-back').firstElementChild.textContent = 'Back to walking';
+  setMode('walk');
+  if (fromMap) {
+    bigmap.close();
+    placeScene();
+  }
   player.enabled = true;
-  $('touch-ui').hidden = !isTouch;
+  label.setMouse(null);
   canvas.focus();
   lockPointer();
 }
 
-let pausedAt = 0;
-function pause() {
-  pausedAt = performance.now();
-  player.enabled = false;
-  player.keys.clear();
-  overlay.hidden = false;
-  readyToStart();
-  $('btn-start').focus();
+function openMap({ find = false } = {}) {
+  if (!state.area) return;
+  if (mode !== 'map') {
+    if (mode === 'start') $('btn-back').firstElementChild.textContent = 'Start walking';
+    clearTimeout(lockTimer);
+    player.enabled = false;
+    player.keys.clear();
+    say('');
+    setMode('map');
+    if (player.locked) document.exitPointerLock();
+    $('here').textContent = state.spotAt(player.pos.x, player.pos.z);
+    $('here').hidden = !$('here').textContent;
+    $('mapview').hidden = false;
+    placeScene();
+    bigmap.open({ x: player.pos.x, z: player.pos.z, yaw: player.yaw }, player.reducedMotion);
+    $('mapview').focus();
+  }
+  if (find) $('search-input').focus();
 }
 
+/** Puts the view in the map's panel or back over the whole window, wherever `mode` says it belongs. */
+function placeScene(animate = !player.reducedMotion) {
+  const small = mode === 'map';
+  const from = canvas.getBoundingClientRect();
+  const to = small ? $('live').getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
+  const box = (r) => ({ left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  moving?.cancel();
+  moving = null;
+  Object.assign(canvas.style, small ? box(to) : { left: '', top: '', width: '', height: '' });
+  const settle = () => {
+    moving = null;
+    if (small) resizeScene(to.width, to.height);
+    else $('mapview').hidden = true;
+  };
+  if (!small) resizeScene(to.width, to.height); // the bigger picture all the way, and sharp when it lands
+  if (!animate) return settle();
+  moving = canvas.animate([box(from), box(to)], { duration: 340, easing: 'cubic-bezier(0.3, 0, 0.1, 1)' });
+  moving.onfinish = settle;
+}
+
+let resized = false; // a new size clears the canvas: the next frame has to be drawn
+function resizeScene(w, h) {
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+  post.setSize();
+  resized = true;
+}
+window.addEventListener('resize', () => {
+  if (mode === 'map') placeScene(false);
+  else resizeScene(innerWidth, innerHeight);
+  if (mode === 'map') bigmap.resize();
+});
+
+/** Mouse look. Browsers refuse it for a moment after Esc, so that has to pass first. */
 function lockPointer() {
   if (isTouch || !canvas.requestPointerLock) return;
+  clearTimeout(lockTimer);
+  const wait = unlockedAt + 1400 - performance.now();
+  if (wait > 0) return void (lockTimer = setTimeout(lockPointer, wait));
+  // Refused without a click or a key just before, or in a sandboxed frame, where dragging still works.
+  const refused = () => mode === 'walk' && !player.locked && say('Click to look around', { ms: 6000 });
   try {
-    const p = canvas.requestPointerLock();
-    if (p && p.catch) p.catch(() => {}); // refused (e.g. sandboxed iframe): drag-to-look still works
+    Promise.resolve(canvas.requestPointerLock()).catch(refused);
   } catch {
-    /* same */
+    refused();
   }
 }
 
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement === canvas) hadLock = true;
-  else if (player.enabled && !searchFocusPending) pause();
-  searchFocusPending = false;
+  if (player.locked) say('');
+  else if (mode === 'walk') {
+    unlockedAt = performance.now(); // Esc, or another window: we didn't let go ourselves
+    openMap();
+  }
 });
 
 canvas.addEventListener('click', () => {
-  if (player.enabled && !player.locked) lockPointer();
+  if (mode === 'map') walk();
+  else if (mode === 'walk' && !player.locked) lockPointer();
 });
 canvas.addEventListener('mousemove', (e) => {
   label.setMouse(player.locked || isTouch ? null : new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1));
 });
 canvas.addEventListener('mouseleave', () => label.setMouse(null));
 
-$('btn-start').addEventListener('click', start);
-$('btn-menu').addEventListener('click', pause);
-$('btn-fly').addEventListener('click', () => player.toggleFly());
-$('btn-night').addEventListener('click', cycleTime);
-// The style switcher under the minimap: one button per style, built from styles.js.
-$('style-switch').replaceChildren(
-  ...STYLE_IDS.map((id) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.dataset.style = id;
-    b.title = `${STYLES[id].label} style (${STYLES[id].key})`;
-    b.innerHTML = `<kbd>${STYLES[id].key}</kbd> ${STYLES[id].label}`;
-    b.addEventListener('click', () => chooseStyle(id));
-    return b;
-  }),
-);
-document.querySelectorAll('input[name="style"]').forEach((el) =>
-  el.addEventListener('change', () => {
-    if (el.checked) applyStyle(el.value);
-  }),
-);
-$('btn-weather').addEventListener('click', toggleWeather);
-document.querySelectorAll('input[name="weather"]').forEach((el) =>
-  el.addEventListener('change', () => {
-    if (el.checked) setWeatherMode(el.value);
-  }),
-);
-document.querySelectorAll('input[name="season"]').forEach((el) =>
-  el.addEventListener('change', () => {
-    if (el.checked) setSeason(el.value);
-  }),
-);
-$('btn-link').addEventListener('click', async () => {
+$('btn-start').addEventListener('click', () => (state.area ? walk() : boot()));
+$('btn-pick').addEventListener('click', () => openMap());
+$('corner').addEventListener('click', () => openMap());
+$('btn-back').addEventListener('click', walk);
+$('btn-home').textContent = `Back to ${PRELOADED[0].name}`;
+$('btn-home').addEventListener('click', () => goToName(PRELOADED[0].name));
+$('btn-in').addEventListener('click', () => bigmap.zoomBy(1.8));
+$('btn-out').addEventListener('click', () => bigmap.zoomBy(1 / 1.8));
+$('btn-me').addEventListener('click', () => bigmap.showYou());
+$('btn-link').addEventListener('click', async (e) => {
   const link = currentLink();
+  const text = e.target.textContent;
   history.replaceState(null, '', link);
-  try {
-    await navigator.clipboard.writeText(link);
-    setStatus('Link copied');
-  } catch {
-    setStatus('Link is in the address bar');
-  }
-  setTimeout(() => setStatus(''), 3000);
-});
-document.querySelectorAll('[data-place]').forEach((b) =>
-  b.addEventListener('click', async () => {
-    await openPreloaded(b.dataset.place);
-  }),
-);
-
-$('search').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const input = $('search-input');
-  const ok = await search(input.value);
-  if (ok) {
-    input.value = '';
-    input.blur();
-    if (overlay.hidden) {
-      player.enabled = true;
-      canvas.focus();
-      lockPointer();
-    }
-  }
-});
-$('search-input').addEventListener('focus', () => {
-  if (player.locked) {
-    searchFocusPending = true;
-    document.exitPointerLock();
-  }
+  const copied = await navigator.clipboard?.writeText(link).then(() => true, () => false);
+  e.target.textContent = copied ? 'Link copied' : 'The link is in the address bar';
+  setTimeout(() => (e.target.textContent = text), 2500);
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement) {
-    if (e.key === 'Escape') e.target.blur();
-    return;
-  }
-  if (e.key === '/') {
-    e.preventDefault();
-    if (player.locked) {
-      searchFocusPending = true;
-      document.exitPointerLock();
-    }
-    $('search-input').focus();
-  } else if (/^(Digit|Numpad)[1-9]$/.test(e.code) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    const id = STYLE_IDS.find((s) => STYLES[s].key === e.code.slice(-1));
-    if (id) chooseStyle(id);
-  } else if (e.code === 'KeyN' && player.enabled) cycleTime();
-  else if (e.code === 'KeyV' && player.enabled) cycleStyle();
-  else if (e.code === 'KeyR' && player.enabled) toggleWeather();
-  else if (e.key === 'Escape' && !player.locked && performance.now() - pausedAt > 400) (overlay.hidden ? pause() : start());
-  else if (e.key === '`') toggleFps();
+  if (e.key === 'Escape') return escape();
+  if (e.target.type === 'text' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const style = /^(Digit|Numpad)[1-9]$/.test(e.code) && STYLE_IDS.find((s) => STYLES[s].key === e.code.slice(-1));
+  if (e.key === '/') openMap({ find: true });
+  else if (mode === 'map' && e.target.type !== 'range' && e.target.type !== 'radio' && bigmap.key(e.key)) /* moved the map */;
+  else if (e.repeat) return;
+  else if (e.code === 'KeyM') (mode === 'map' ? walk() : openMap());
+  else if (e.code === 'KeyN') cycleTime();
+  else if (e.code === 'KeyV') cycleStyle();
+  else if (e.code === 'KeyR') toggleWeather();
+  else if (style) chooseStyle(style);
+  else if (e.key === '`') setFps(!$('opt-fps').checked);
+  else if (e.key === 'Enter' && mode === 'start' && e.target === document.body) walk();
+  else return;
+  e.preventDefault();
 });
 
-// Options: reduced motion (defaults to the OS setting), FPS, mouse speed.
+/** Esc goes one step back: out of the search box, off the chosen building, off the map. Walking, it opens the map. */
+function escape() {
+  if (performance.now() - unlockedAt < 400) return; // the same press already freed the pointer and opened the map
+  if (mode === 'walk') {
+    unlockedAt = performance.now();
+    openMap();
+  } else if (mode === 'map' && !searchBox.leave() && !bigmap.letGo()) walk();
+}
+
+/** Fills every [data-choices=name] with a radio button per option: [[value, text], …]. */
+function choices(name, options, pick) {
+  document.querySelectorAll(`[data-choices="${name}"]`).forEach((el) => {
+    const group = el.closest('#overlay') ? `start-${name}` : name;
+    el.replaceChildren(
+      ...options.map(([value, text]) => {
+        const row = document.createElement('label');
+        const input = Object.assign(document.createElement('input'), { type: 'radio', name: group, value });
+        input.addEventListener('change', () => pick(value));
+        row.append(input, text);
+        return row;
+      }),
+    );
+  });
+}
+function setChoice(name, value) {
+  document.querySelectorAll(`[data-choices="${name}"] input`).forEach((el) => (el.checked = el.value === value));
+}
+
+const TIME_LABELS = { day: 'Day', golden: 'Golden hour', night: 'Night' };
+const SEASON_LABELS = { fall: 'Fall', summer: 'Summer', spring: 'Spring' };
+choices('style', STYLE_IDS.map((id) => [id, STYLES[id].label]), applyStyle);
+choices('time', TIMES.map((id) => [id, TIME_LABELS[id]]), setTime);
+choices('season', SEASONS.map((id) => [id, SEASON_LABELS[id]]), setSeason);
+choices('weather', WEATHER_MODES, setWeatherMode);
+
+// Options: less motion (starts as the system is set), frame rate, how fast you move and turn.
 const reduced = $('opt-reduced');
 reduced.checked = matchMedia('(prefers-reduced-motion: reduce)').matches || localStorage.getItem('reducedMotion') === '1';
-player.reducedMotion = reduced.checked;
-precip.setEnabled(!reduced.checked);
-reduced.addEventListener('change', () => {
+const setReduced = () => {
   player.reducedMotion = reduced.checked;
+  document.body.classList.toggle('still', reduced.checked);
   precip.setEnabled(!reduced.checked);
+};
+setReduced();
+reduced.addEventListener('change', () => {
+  setReduced();
   localStorage.setItem('reducedMotion', reduced.checked ? '1' : '0');
 });
-$('opt-fps').addEventListener('change', (e) => ($('fps').hidden = !e.target.checked));
-function toggleFps() {
-  const box = $('opt-fps');
-  box.checked = !box.checked;
-  $('fps').hidden = !box.checked;
+function setFps(on) {
+  $('opt-fps').checked = on;
+  $('fps').hidden = !on;
 }
-const sens = $('opt-sens');
-sens.value = localStorage.getItem('mouseSpeed') || '1';
-player.sensitivity = 0.0022 * Number(sens.value);
-sens.addEventListener('input', () => {
-  player.sensitivity = 0.0022 * Number(sens.value);
-  localStorage.setItem('mouseSpeed', sens.value);
-});
-const move = $('opt-move');
-const moveVal = $('opt-move-val');
-move.value = localStorage.getItem('moveSpeed') || '1';
-const setMove = () => {
-  player.speedScale = Number(move.value);
-  moveVal.textContent = `${Number(move.value)}×`;
-};
-setMove();
-move.addEventListener('input', () => {
-  setMove();
-  localStorage.setItem('moveSpeed', move.value);
-});
+$('opt-fps').addEventListener('change', (e) => setFps(e.target.checked));
+function slider(id, key, apply) {
+  const el = $(id);
+  const set = () => {
+    apply(Number(el.value));
+    $(`${id}-val`).textContent = `${Number(el.value)}×`;
+    el.style.setProperty('--at', `${((el.value - el.min) / (el.max - el.min)) * 100}%`);
+  };
+  el.value = localStorage.getItem(key) || '1';
+  set();
+  el.addEventListener('input', () => {
+    set();
+    localStorage.setItem(key, el.value);
+  });
+}
+slider('opt-sens', 'mouseSpeed', (v) => (player.sensitivity = 0.0022 * v));
+slider('opt-move', 'moveSpeed', (v) => (player.speedScale = v));
 
-player.onModeChange = (mode) => {
-  $('btn-fly').setAttribute('aria-pressed', String(mode === 'fly'));
-  $('fly-buttons').hidden = mode !== 'fly';
-  $('btn-jump').hidden = mode === 'fly';
+$('btn-fly').addEventListener('click', () => player.toggleFly());
+player.onModeChange = (m) => {
+  const fly = m === 'fly';
+  $('btn-fly').textContent = fly ? 'Land' : 'Fly';
+  $('btn-fly').setAttribute('aria-pressed', String(fly));
+  $('btn-up').hidden = $('btn-down').hidden = !fly;
+  $('btn-jump').hidden = fly;
+  if (fly && !isTouch && mode === 'walk' && player.tween) say('Flying: Space goes up, C goes down, F lands', { ms: 5000 });
 };
 
 if (isTouch) {
@@ -425,16 +506,14 @@ if (isTouch) {
   }, { passive: false });
 }
 
-const TIME_LABELS = { day: 'Day', golden: 'Golden hour', night: 'Night' };
-
 /** 'day', 'golden' (hour, a low warm sun with long shadows) or 'night'. */
 function setTime(time) {
   state.time = TIMES.includes(time) ? time : 'day';
   state.night = state.time === 'night';
-  const btn = $('btn-night');
-  btn.innerHTML = `${TIME_LABELS[state.time]} <kbd>N</kbd>`;
-  btn.setAttribute('aria-pressed', String(state.time !== 'day'));
-  btn.title = `Time of day: ${TIME_LABELS[state.time].toLowerCase()} (N: day, golden hour, night)`;
+  document.body.classList.toggle('night', state.night);
+  minimap.setNight(state.night);
+  bigmap.setNight(state.night);
+  setChoice('time', state.time);
   applyLighting();
   precip.set(state.weather, state.night);
 }
@@ -442,8 +521,7 @@ function setTime(time) {
 /** N: day, then golden hour, then night. */
 function cycleTime() {
   setTime(TIMES[(TIMES.indexOf(state.time) + 1) % TIMES.length]);
-  setStatus(TIME_LABELS[state.time]);
-  setTimeout(() => setStatus(''), 2000);
+  if (mode === 'walk') say(TIME_LABELS[state.time]);
 }
 
 // ---------- weather ----------
@@ -460,7 +538,7 @@ function setWeatherMode(mode) {
   liveTimer = null;
   liveRequest++; // ignore any live answer still on its way
   if (mode === 'live') {
-    weatherControls();
+    setChoice('weather', mode);
     refreshLiveWeather();
     liveTimer = setInterval(refreshLiveWeather, 10 * 60 * 1000);
   } else showWeather(PRESETS[mode]);
@@ -468,15 +546,14 @@ function setWeatherMode(mode) {
 
 function toggleWeather() {
   setWeatherMode(state.weatherMode === 'clear' ? 'live' : 'clear');
-  setStatus(`Weather: ${state.weatherMode === 'live' ? 'live' : 'clear'}`);
-  setTimeout(() => setStatus(''), 2000);
+  if (mode === 'walk') say(state.weatherMode === 'live' ? 'Live weather' : 'Clear weather');
 }
 
 async function refreshLiveWeather() {
   const c = state.area?.center;
   if (state.weatherMode !== 'live' || !c) return; // showArea asks again once an area is loaded
   const req = ++liveRequest;
-  if (!state.weather.live) weatherChip('Live weather: loading…');
+  if (!state.weather.live) weatherChip('Looking outside…');
   try {
     const w = await fetchLiveWeather(c.lat, c.lon);
     if (req === liveRequest && state.weatherMode === 'live') showWeather({ ...w, live: true });
@@ -484,7 +561,7 @@ async function refreshLiveWeather() {
     if (req !== liveRequest || state.weatherMode !== 'live') return;
     console.warn('live weather failed', err);
     showWeather(CLEAR);
-    weatherChip('Live weather unavailable (offline?)', true);
+    weatherChip('Live weather isn’t available right now');
   }
 }
 
@@ -499,29 +576,18 @@ function showWeather(w) {
     state.world.setBakedShade(env.bakedShade);
   }
   applyPaint();
-  weatherControls();
-  if (w.live) weatherChip(`Live: ${w.label}${w.tempC == null ? '' : `, ${formatTemp(w.tempC)}`}`);
+  setChoice('weather', state.weatherMode);
+  if (w.live) weatherChip(`${w.label}${w.tempC == null ? '' : `, ${formatTemp(w.tempC)}`} right now`);
   else if (state.weatherMode !== 'live') weatherChip('');
   $('weather-credit').hidden = !w.live; // Open-Meteo's data is CC BY 4.0
 }
 
-/** Toolbar button and menu radios follow the chosen mode. */
-function weatherControls() {
-  const mode = state.weatherMode;
-  const label = WEATHER_MODES.find(([id]) => id === mode)[1];
-  const w = state.weather;
-  const btn = $('btn-weather');
-  btn.innerHTML = `${label} <kbd>R</kbd>`;
-  btn.setAttribute('aria-pressed', String(mode !== 'clear'));
-  btn.title = `Weather: ${mode === 'live' && w.live ? `live, ${w.label.toLowerCase()}` : label.toLowerCase()} (R: clear or live)`;
-  document.querySelectorAll('input[name="weather"]').forEach((el) => (el.checked = el.value === mode));
-}
-
-function weatherChip(text, isError = false) {
-  const el = $('weather-chip');
-  el.textContent = text;
-  el.hidden = !text;
-  el.classList.toggle('error', isError);
+/** The real weather in words, under the corner map and beside the weather setting. */
+function weatherChip(text) {
+  for (const el of [$('weather-chip'), $('weather-now')]) {
+    el.textContent = text;
+    el.hidden = !text;
+  }
 }
 
 const formatTemp = (c) => (/^en-US\b/.test(navigator.language) ? `${Math.round((c * 9) / 5 + 32)}°F` : `${Math.round(c)}°C`);
@@ -540,7 +606,7 @@ function applyPaint() {
 /** One of SEASONS; only Painterly shows it. */
 function setSeason(season) {
   state.season = SEASONS.includes(season) ? season : SEASONS[0];
-  document.querySelectorAll('input[name="season"]').forEach((el) => (el.checked = el.value === state.season));
+  setChoice('season', state.season);
   applyPaint();
 }
 
@@ -582,15 +648,13 @@ function applyStyle(id) {
   } else applyLighting();
   $('season').hidden = !painterly;
   localStorage.setItem('style', id);
-  document.querySelectorAll('#style-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.style === id)));
-  document.querySelectorAll('input[name="style"]').forEach((el) => (el.checked = el.value === id));
+  setChoice('style', id);
 }
 
-/** A style picked with a key or a switcher button; says which, briefly. */
+/** A style picked with a key: says which, briefly. */
 function chooseStyle(id) {
   if (id !== state.style) applyStyle(id);
-  setStatus(`Style: ${STYLES[state.style].label}`);
-  setTimeout(() => setStatus(''), 2000);
+  if (mode === 'walk') say(STYLES[state.style].label);
 }
 
 function cycleStyle() {
@@ -600,19 +664,18 @@ applyStyle(state.style);
 setTime(state.time);
 setWeatherMode(state.weatherMode);
 
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-  post.setSize();
-});
-
 // ---------- main loop ----------
 
 const timer = new THREE.Timer();
 let frames = 0;
 let fpsT = 0;
+let whereT = 0;
+let odd = false;
 renderer.setAnimationLoop((now) => {
+  // Standing still, on the start screen or beside the map, half the frames do: easier on the battery.
+  odd = !odd;
+  if (mode !== 'walk' && odd && !moving && !resized) return;
+  resized = false;
   timer.update(now);
   const dt = timer.getDelta();
   const t = timer.getElapsed();
@@ -627,6 +690,11 @@ renderer.setAnimationLoop((now) => {
   }
   if (player.enabled) label.update(now);
   minimap.draw(player.pos.x, player.pos.z, player.yaw);
+  if (state.area && mode !== 'map' && now - whereT > 250) {
+    whereT = now;
+    const text = state.spotAt(player.pos.x, player.pos.z) || state.area.name;
+    if ($('where').textContent !== text) $('where').textContent = text;
+  }
   renderer.info.reset();
   if (STYLES[state.style].post) post.render(scene, camera, dt, player.mode === 'fly' ? 1 : 0);
   else renderer.render(scene, camera);
@@ -636,7 +704,7 @@ renderer.setAnimationLoop((now) => {
   if (fpsT >= 0.5) {
     if (!$('fps').hidden) {
       const { calls, triangles } = renderer.info.render;
-      $('fps').textContent = `${Math.round(frames / fpsT)} fps · ${calls} draws · ${Math.round(triangles / 1000)}k tris`;
+      $('fps').textContent = `${Math.round(frames / fpsT)} fps, ${calls} draws, ${Math.round(triangles / 1000)}k triangles`;
     }
     frames = 0;
     fpsT = 0;
@@ -648,6 +716,6 @@ boot();
 // Handle for debugging and automated checks: open the page with ?debug.
 if (new URLSearchParams(location.search).has('debug'))
   window.__app = {
-    THREE, camera, player, state, search, applyStyle, setTime, setWeatherMode, setSeason, showWeather, precip, renderer, scene, env, post,
+    THREE, camera, player, state, bigmap, goToName, findElsewhere, walk, openMap, applyStyle, setTime, setWeatherMode, setSeason, showWeather, precip, renderer, scene, env, post,
     toggleNight: () => setTime(state.night ? 'day' : 'night'),
   };
