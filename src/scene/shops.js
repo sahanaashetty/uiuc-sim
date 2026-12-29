@@ -1,13 +1,13 @@
 // Storefronts for the shops, cafés and restaurants that OpenStreetMap maps as
 // points, on the wall facing the street (placed by placeShops in
 // src/osm/process.js): a front standing out from the wall, with the door set back
-// in it, displays behind the glass, an awning or canopy, a name board and often a
-// blade sign. Heads, depths and types differ from shop to shop (frontStyle).
-// Signs come from one text atlas and displays from another; both light up at night. Colours are picked per name, not copied from any brand.
+// in it, a shop seen through the glass, an awning or canopy, a name board and often
+// a blade sign. Heads, depths and types differ from shop to shop (frontStyle).
+// Signs come from one text atlas and the shops' insides from another; both light up at night. Colours are picked per name, not copied from any brand.
 
 import * as THREE from 'three';
 import { GeoBuilder, hashString, rng } from './geo.js';
-import { withGlass } from './buildings.js';
+import { styleUniforms } from './styles.js';
 
 const AWNINGS = ['#9e2b2b', '#1f4e79', '#2e6b45', '#c27a1e', '#4f3a7a', '#2a2a2a', '#7d2d52', '#a08a5c', '#17645f', '#a8462a'];
 // Sign [background, text] by kind.
@@ -108,19 +108,25 @@ function makeSignAtlas(shops, styles) {
   return { canvas: c, board: (i) => rects[0].get(i) || null, blade: (i) => rects[1].get(i) || null };
 }
 
-// Window displays: 4 x 2 scenes, each 4.8 x 2.4 m of shop seen through the glass.
+// The insides of shops: 4 x 2 back walls, then the 4 x 2 window displays that stand in front of them
+// (cut out), each 4.8 x 2.4 m. The glass shader below hangs them at two depths.
 const SCENE_W = 512, SCENE_H = 256;
 const SCENES = { food: [0, 1, 2], bar: [3], shop: [4, 5, 6], bank: [7] };
+const SKIN = ['#e0b391', '#8d5a3c', '#c98f68', '#5e3b29'];
+const GOODS = ['#c65b4a', '#e2b04e', '#5c87a8', '#7aa06a', '#e8e0cf', '#8a5a86', '#d98a4a'];
 
-function makeDisplayAtlas() {
+function makeRoomAtlas() {
   const c = document.createElement('canvas');
   c.width = SCENE_W * 4;
-  c.height = SCENE_H * 2;
+  c.height = SCENE_H * 4;
   const g = c.getContext('2d');
   const r = rng(77);
-  const rect = (color, x, y, w, h) => {
+  const pick = (list) => list[Math.floor(r() * list.length)];
+  const rect = (color, x, y, w, h, round = 0) => {
     g.fillStyle = color;
-    g.fillRect(x, y, w, h);
+    g.beginPath();
+    g.roundRect(x, y, w, h, round);
+    g.fill();
   };
   const oval = (color, x, y, a, b) => {
     g.fillStyle = color;
@@ -128,147 +134,348 @@ function makeDisplayAtlas() {
     g.ellipse(x, y, a, b, 0, 0, Math.PI * 2);
     g.fill();
   };
-  const person = (x, floor, k, coat) => {
-    oval('#5b4032', x, floor - 118 * k, 9 * k, 11 * k);
-    g.fillStyle = coat;
+  /** Someone standing with their feet at `floor`, `h` px tall. */
+  const person = (x, floor, h, coat, skin = pick(SKIN)) => {
+    const k = h / 180;
+    rect('#23252b', x - 13 * k, floor - 88 * k, 12 * k, 88 * k, 3 * k);
+    rect('#2a2d34', x + 1 * k, floor - 88 * k, 12 * k, 88 * k, 3 * k);
+    rect(coat, x - 24 * k, floor - 146 * k, 9 * k, 60 * k, 4 * k);
+    rect(coat, x + 15 * k, floor - 146 * k, 9 * k, 60 * k, 4 * k);
+    rect(coat, x - 18 * k, floor - 150 * k, 36 * k, 70 * k, 9 * k);
+    rect(skin, x - 4 * k, floor - 158 * k, 8 * k, 10 * k);
+    oval(skin, x, floor - 167 * k, 9.5 * k, 12 * k);
+    g.fillStyle = pick(['#241a14', '#3b2a1c', '#6b4a2c', '#15151a']);
     g.beginPath();
-    g.roundRect(x - 17 * k, floor - 106 * k, 34 * k, 62 * k, 9 * k);
+    g.ellipse(x, floor - 170 * k, 10.5 * k, 11 * k, 0, Math.PI, Math.PI * 2);
     g.fill();
-    rect('#23252b', x - 13 * k, floor - 46 * k, 26 * k, 46 * k);
   };
+  /** Someone sitting at a table `side` (-1 or 1) of them, on a chair. */
+  const seated = (x, floor, side, coat) => {
+    const skin = pick(SKIN);
+    rect('#2b211a', x - side * 21 - 2, floor - 96, 5, 96);
+    rect('#2b211a', x - 17, floor - 48, 34, 5);
+    rect(coat, x - 15, floor - 106, 28, 60, 9);
+    rect('#23252b', x - (side > 0 ? 8 : 26), floor - 54, 34, 13, 5);
+    rect('#23252b', x + side * 20 - 5, floor - 50, 11, 50, 4);
+    rect(coat, x + (side > 0 ? 2 : -28), floor - 84, 26, 8, 4);
+    oval(skin, x, floor - 121, 10, 12.5);
+    oval('#2a1d15', x - side * 2, floor - 126, 11, 10);
+  };
+  // The top row is stretched on up to the ceiling, so a lamp's glow has to end below it.
   const lamps = (n, color, drop) => {
     for (let i = 0; i < n; i++) {
       const x = ((i + 0.5) * SCENE_W) / n;
-      const glow = g.createRadialGradient(x, drop, 2, x, drop, 70);
-      glow.addColorStop(0, 'rgba(255,226,160,.95)');
+      const glow = g.createRadialGradient(x, drop, 2, x, drop, drop - 2);
+      glow.addColorStop(0, 'rgba(255,226,160,.8)');
       glow.addColorStop(1, 'rgba(255,210,130,0)');
       rect('#2a2622', x - 1, 0, 2, drop);
       g.fillStyle = glow;
-      g.fillRect(x - 70, 0, 140, drop + 70);
+      g.fillRect(x - drop, 0, 2 * drop, 2 * drop);
       oval(color, x, drop, 9, 7);
     }
   };
-  const goods = ['#c65b4a', '#e2b04e', '#5c87a8', '#7aa06a', '#e8e0cf', '#8a5a86', '#d98a4a'];
-  const shelves = (y0, rows, dy) => {
+  const shelves = (y0, rows, dy, x0 = 8, x1 = SCENE_W - 8) => {
     for (let k = 0; k < rows; k++) {
       const y = y0 + k * dy;
-      for (let x = 14; x < SCENE_W - 24; ) {
+      for (let x = x0 + 6; x < x1 - 16; ) {
         const w = 8 + r() * 18, h = dy * (0.35 + r() * 0.4);
-        if (r() > 0.14) rect(goods[Math.floor(r() * goods.length)], x, y - h, w, h);
+        if (r() > 0.14) rect(pick(GOODS), x, y - h, w, h, 1);
         x += w + 3;
       }
-      rect('#6d5a45', 8, y, SCENE_W - 16, 4);
+      rect('#6d5a45', x0, y, x1 - x0, 4);
     }
   };
-  const draw = [
-    () => { // a counter with menu boards
+  const plant = (x, floor, h) => {
+    rect('#8f8a80', x - 14, floor - 30, 28, 30, 4);
+    for (let i = 0; i < 16; i++) oval(['#3f6b3a', '#527f45', '#2f5530'][i % 3], x + (r() - 0.5) * 46, floor - 34 - r() * h, 9, 14);
+  };
+  const poster = (x, y, w, h, bg, ink) => {
+    rect(bg, x, y, w, h);
+    rect(ink, x + w * 0.14, y + h * 0.1, w * 0.72, h * 0.42);
+    for (let k = 0; k < 3; k++) rect(ink, x + w * 0.14, y + h * (0.62 + k * 0.1), w * (0.7 - k * 0.14), h * 0.045);
+  };
+  const neon = (text, x, y, color) => {
+    g.font = '700 30px "Helvetica Neue", Arial, sans-serif';
+    g.textAlign = 'center';
+    g.strokeStyle = color;
+    g.lineWidth = 3;
+    g.beginPath();
+    g.roundRect(x - 52, y - 24, 104, 48, 14);
+    g.stroke();
+    g.fillStyle = color;
+    g.fillText(text, x, y + 11);
+  };
+  const back = [
+    () => { // a counter under menu boards
       for (let k = 0; k < 4; k++) {
-        rect('#1f2422', 40 + k * 112, 44, 100, 52);
-        for (let j = 0; j < 5; j++) rect('rgba(240,232,210,.75)', 48 + k * 112, 52 + j * 8, 40 + r() * 42, 2.5);
+        rect('#1f2422', 40 + k * 112, 40, 100, 52);
+        for (let j = 0; j < 5; j++) rect('rgba(240,232,210,.75)', 48 + k * 112, 48 + j * 8, 40 + r() * 42, 2.5);
       }
-      person(180, 214, 1, '#3c4a44');
-      person(330, 214, 1, '#a33f32');
-      rect('#7a5a3d', 60, 158, 392, 74);
-      rect('#d8cdb8', 54, 150, 404, 10);
-      rect('#b9d0d6', 92, 122, 96, 28);
+      person(180, 252, 178, '#3c4a44');
+      person(330, 252, 184, '#a33f32');
+      rect('#7a5a3d', 40, 150, 432, 106);
+      rect('#d8cdb8', 34, 142, 444, 10);
+      rect('#b9d0d6', 92, 112, 96, 30, 4);
       lamps(4, '#ffe9b8', 34);
     },
-    () => { // tables by the window
-      rect('#8e4e3c', 0, 0, SCENE_W, 120);
-      for (let k = 0; k < 3; k++) rect(goods[k * 2], 60 + k * 150, 40, 70, 50);
-      for (const x of [96, 256, 416]) {
-        person(x - 44, 226, 0.92, goods[Math.floor(r() * 6)]);
-        if (x !== 256) person(x + 44, 226, 0.92, goods[Math.floor(r() * 6)]);
-        rect('#4b3524', x - 40, 172, 80, 7);
-        rect('#33261c', x - 4, 178, 8, 58);
-        rect('#efe9dc', x - 14, 163, 11, 9);
+    () => { // a dining room: booths along a painted wall
+      rect('#8e4e3c', 0, 0, SCENE_W, 150);
+      for (let k = 0; k < 3; k++) rect(GOODS[k * 2], 60 + k * 150, 40, 70, 50);
+      for (const x of [86, 256, 426]) {
+        rect('#4a2f26', x - 74, 140, 148, 116, 8);
+        seated(x - 40, 254, 1, pick(GOODS));
+        if (x !== 256) seated(x + 40, 254, -1, pick(GOODS));
+        rect('#5a402c', x - 26, 176, 52, 6);
       }
       lamps(3, '#fff0c4', 62);
     },
     () => { // a tea and pastry bar
       rect('#dcd3c0', 0, 0, SCENE_W, SCENE_H);
-      shelves(92, 2, 42);
-      rect('#f3efe6', 40, 156, 432, 80);
-      for (let k = 0; k < 9; k++) oval(goods[k % goods.length], 76 + k * 45, 148, 13, 9);
-      person(256, 200, 1, '#2f4f4a');
-      rect('#f3efe6', 200, 160, 112, 76);
-      lamps(5, '#fff6da', 26);
+      shelves(84, 2, 42);
+      person(256, 252, 176, '#2f4f4a');
+      rect('#f3efe6', 30, 152, 452, 104);
+      for (let k = 0; k < 9; k++) oval(GOODS[k % GOODS.length], 76 + k * 45, 145, 13, 9);
+      lamps(5, '#fff6da', 40);
     },
-    () => { // a bar: bottles over a dark counter
+    () => { // bottles over a dark bar
       rect('#2a1b16', 0, 0, SCENE_W, SCENE_H);
       shelves(84, 2, 40);
-      rect('#4a2c1d', 20, 160, 472, 76);
-      for (const x of [120, 230, 372]) person(x, 236, 1, ['#46505e', '#7b3630', '#3d5a45'][x % 3]);
-      rect('#ff4f7d', 210, 26, 92, 4);
-      rect('#4fc3ff', 226, 36, 60, 4);
-      lamps(3, '#ffcf80', 24);
+      for (const x of [120, 372]) person(x, 250, 182, x === 120 ? '#46505e' : '#7b3630');
+      rect('#4a2c1d', 10, 152, 492, 104);
+      rect('#6b4630', 6, 146, 500, 8);
+      lamps(3, '#ffcf80', 46);
     },
-    () => { // clothes: mannequins on a plinth
-      rect('#e9e4da', 0, 0, SCENE_W, SCENE_H);
-      rect('#cfc7b8', 0, 206, SCENE_W, 50);
-      for (const x of [80, 176, 330, 430]) {
-        const coat = goods[Math.floor(r() * goods.length)];
-        person(x, 212, 1.25, coat);
-        oval('#efe6da', x, 212 - 148, 11, 14);
+    () => { // clothes on rails, folded stacks above
+      rect('#e2dccf', 0, 0, SCENE_W, SCENE_H);
+      shelves(72, 1, 40);
+      for (const x0 of [24, 272]) {
+        rect('#55595c', x0, 108, 216, 4);
+        for (let x = x0 + 6; x < x0 + 204; x += 11) rect(pick(GOODS), x, 113, 10, 74 + r() * 18, 3);
       }
-      rect('#e84a27', 226, 70, 60, 86);
-      rect('#13294b', 236, 82, 40, 62);
-      lamps(6, '#ffffff', 10);
+      person(256, 252, 172, '#38424e');
+      lamps(4, '#ffffff', 30);
     },
     () => { // packed shelves
       rect('#d9d2c2', 0, 0, SCENE_W, SCENE_H);
-      shelves(74, 4, 48);
-      lamps(5, '#ffffff', 8);
+      shelves(66, 5, 44);
+      person(338, 252, 176, '#8a4038');
+      lamps(3, '#ffffff', 30);
     },
     () => { // a salon or service shop: mirrors and chairs
       rect('#c9d3d2', 0, 0, SCENE_W, SCENE_H);
       for (const x of [90, 256, 422]) {
-        rect('#eef4f5', x - 40, 46, 80, 96);
-        rect('#9fb4b8', x - 34, 52, 68, 84);
-        rect('#2b2d30', x - 24, 160, 48, 34);
-        rect('#55595c', x - 4, 194, 8, 40);
+        rect('#eef4f5', x - 40, 40, 80, 100);
+        rect('#9fb4b8', x - 34, 46, 68, 88);
+        rect('#2b2d30', x - 24, 162, 48, 36, 8);
+        rect('#55595c', x - 4, 198, 8, 54);
       }
-      person(200, 236, 1.05, '#26282c');
-      lamps(3, '#ffffff', 20);
+      person(188, 252, 180, '#26282c');
+      lamps(3, '#ffffff', 30);
     },
     () => { // a lobby or office
       rect('#cbbfa8', 0, 0, SCENE_W, SCENE_H);
-      rect('#8a6f52', 130, 150, 250, 80);
-      rect('#e8e2d4', 124, 143, 262, 9);
-      person(256, 196, 1, '#2f3f57');
-      rect('#8a6f52', 200, 152, 112, 76);
-      oval('#4d7a45', 60, 164, 28, 42);
-      rect('#a0998c', 48, 200, 24, 34);
-      rect('#5f7f95', 410, 60, 70, 90);
-      lamps(4, '#ffffff', 14);
+      rect('#5f7f95', 396, 60, 84, 96);
+      person(256, 252, 178, '#2f3f57');
+      rect('#8a6f52', 120, 160, 272, 96);
+      rect('#e8e2d4', 114, 152, 284, 9);
+      plant(56, 254, 84);
+      lamps(4, '#ffffff', 32);
     },
   ];
-  draw.forEach((fn, i) => {
+  const front = [
+    () => { // café tables in the window
+      for (const x of [118, 372]) {
+        seated(x - 46, 254, 1, pick(GOODS));
+        if (x > 200) seated(x + 46, 254, -1, pick(GOODS));
+        rect('#5a402c', x - 32, 172, 64, 6);
+        rect('#2b211a', x - 3, 178, 6, 76);
+        rect('#efe9dc', x - 14, 162, 9, 10, 2);
+      }
+      neon('OPEN', 246, 52, '#ff5a4a');
+    },
+    () => { // a counter along the glass, with stools
+      rect('#6b4a31', 0, 150, SCENE_W, 9);
+      for (const x of [60, 150, 330, 430]) {
+        rect('#2b2d30', x - 16, 178, 32, 7, 3);
+        rect('#2b2d30', x - 2, 184, 4, 70);
+      }
+      seated(330, 226, 1, '#4d6a86');
+      poster(206, 60, 52, 74, '#f3ead6', '#a83a2e');
+    },
+    () => { // a menu, plants and boxes on the sill
+      poster(34, 58, 66, 92, '#f7f2e6', '#2f5b46');
+      plant(198, 256, 60);
+      plant(446, 256, 74);
+      for (let k = 0; k < 4; k++) rect(GOODS[k + 1], 290 + (k % 2) * 42, 214 - (k > 1 ? 34 : 0), 38, 34, 2);
+      neon('OPEN', 330, 60, '#48b8ff');
+    },
+    () => { // high tables under neon
+      neon('OPEN', 110, 58, '#ff4f7d');
+      neon('BEER', 372, 58, '#4fc3ff');
+      for (const x of [150, 396]) {
+        rect('#4b3524', x - 34, 146, 68, 6);
+        rect('#2b2d30', x - 3, 152, 6, 102);
+        person(x + 48, 254, 178, pick(GOODS));
+      }
+    },
+    () => { // mannequins on a plinth
+      rect('#cfc7b8', 0, 232, SCENE_W, 24);
+      for (const x of [84, 196, 404]) person(x, 234, 176, pick(GOODS), '#efe6da');
+      poster(284, 72, 70, 104, '#e84a27', '#f6f0e4');
+    },
+    () => { // stacked goods and a sale sheet
+      for (const x0 of [30, 330])
+        for (let k = 0; k < 6; k++) {
+          const row = k < 3 ? 0 : k < 5 ? 1 : 2, col = k < 3 ? k : k < 5 ? k - 3 + 0.5 : 1;
+          rect(GOODS[(k + (x0 > 100 ? 3 : 0)) % GOODS.length], x0 + col * 50, 216 - row * 40, 46, 38, 2);
+        }
+      poster(206, 56, 84, 60, '#f2c230', '#8c1d18');
+    },
+    () => { // notices and a plant
+      poster(40, 62, 58, 84, '#f4f4f0', '#0f2d52');
+      poster(108, 62, 58, 84, '#dfe9ea', '#6b2a6b');
+      plant(300, 256, 66);
+      plant(452, 256, 50);
+    },
+    () => { // plants and a stand of leaflets
+      plant(70, 256, 88);
+      plant(440, 256, 70);
+      rect('#55595c', 236, 150, 6, 104);
+      poster(208, 96, 62, 74, '#f4f4f0', '#0f2d52');
+    },
+  ];
+  [...back, ...front].forEach((fn, i) => {
     g.save();
     g.beginPath();
     g.rect((i % 4) * SCENE_W, Math.floor(i / 4) * SCENE_H, SCENE_W, SCENE_H);
     g.clip();
     g.translate((i % 4) * SCENE_W, Math.floor(i / 4) * SCENE_H);
-    const back = g.createLinearGradient(0, 0, 0, SCENE_H);
-    back.addColorStop(0, '#c9a878');
-    back.addColorStop(1, '#7d6047');
-    g.fillStyle = back;
-    g.fillRect(0, 0, SCENE_W, SCENE_H);
+    if (i < back.length) {
+      const wall = g.createLinearGradient(0, 0, 0, SCENE_H);
+      wall.addColorStop(0, '#c9a878');
+      wall.addColorStop(1, '#7d6047');
+      g.fillStyle = wall;
+      g.fillRect(0, 0, SCENE_W, SCENE_H);
+    }
     fn();
-    rect('rgba(30,24,20,.35)', 0, SCENE_H - 22, SCENE_W, 22);
     g.restore();
   });
-  /** UV rect of a pane showing `w` m of a scene, starting `at` m in. */
-  const uv = (kind, h, at, w) => {
-    const set = SCENES[kind] || SCENES.shop;
-    const i = set[h % set.length];
-    const span = Math.min(1, w / 4.8);
-    const u = Math.min(1 - span, Math.max(0, (at / 4.8) % 1));
-    const u0 = ((i % 4) + 0.004 + u * 0.992) / 4, u1 = ((i % 4) + 0.004 + (u + span) * 0.992) / 4;
-    const row = Math.floor(i / 4);
-    return [u0, u1, 1 - (row + 0.992) / 2, 1 - (row + 0.008) / 2];
+  return c;
+}
+
+/**
+ * Shop windows. The pane shows a room behind it that isn't there: the line of sight is carried on
+ * to a back wall, side walls, floor and lit ceiling, past a display standing just inside. By day the
+ * room is dim beside the street, and the glass mirrors the road, the fronts opposite with trees
+ * before them, and the sky; at night the shop's own lights win. Each pane's uv is metres from the
+ * left of the front and in from its face; its colour carries the front's normal (x, z) and `code`.
+ */
+function shopGlass(mat, rooms, lit) {
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uSheen: styleUniforms.uSheen, uSkyZenith: styleUniforms.uSkyZenith, uSunDirW: styleUniforms.uSunDirW, uRooms: { value: rooms }, uLit: lit });
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vPane;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPane = uv;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <shadowmap_pars_fragment>',
+        `#include <shadowmap_pars_fragment>
+varying vec2 vPane;
+uniform sampler2D uRooms;
+uniform float uLit;
+uniform float uSheen;
+uniform vec3 uSkyZenith;
+uniform vec3 uSunDirW;
+float hash1( float n ) { return fract( sin( n * 12.9898 ) * 43758.5453 ); }
+/* A 4.8 x 2.4 m scene from the atlas at (x, y) m; blur is metres a pixel. */
+vec4 scene( float cell, float x, float y, float blur ) {
+	vec2 at = vec2( fract( x / 4.8 ), clamp( y / 2.4, 0.0, 1.0 ) ) * 0.98 + 0.01;
+	vec2 c = vec2( mod( cell, 4.0 ), 3.0 - floor( cell / 4.0 ) );
+	return textureLod( uRooms, ( c + at ) / 4.0, clamp( log2( blur * 106.0 ), 0.0, 4.0 ) );
+}
+/* What the glass mirrors, looking along m from a front facing n. */
+vec3 street( vec3 from, vec3 m, vec3 n, float blur ) {
+	float away = max( dot( m, n ), 0.03 );
+	float up = max( m.y, 0.0 );
+	vec3 sky = mix( fogColor, uSkyZenith, sqrt( up ) );
+	float puff = texture2D( uStyleNoise, m.xz / ( up + 0.15 ) * 0.2 ).r;
+	sky = mix( sky, fogColor * 1.15, smoothstep( 0.5, 0.74, puff ) * 0.6 * smoothstep( 0.0, 0.2, up ) );
+	sky += uSunRef * pow( max( dot( m, uSunDirW ), 0.0 ), 500.0 ) * ( 1.0 - uOvercast ) * 1.5;
+	vec3 air = fogColor * 0.5 + uSkyZenith * 0.25;
+	vec3 sun = uSunRef * 0.32 * ( 1.0 - uOvercast );
+	// Fronts 19 m off, in 11 m lots of differing height and stone.
+	vec3 hit = from + m * ( 19.0 / away );
+	float x = dot( hit, vec3( n.z, 0.0, - n.x ) );
+	float soft = clamp( blur * 30.0 / away, 0.15, 6.0 );
+	float lot = floor( x / 11.0 ), k = hash1( lot );
+	vec3 wall = k < 0.45 ? vec3( 0.21, 0.095, 0.07 ) : k < 0.75 ? vec3( 0.36, 0.31, 0.24 ) : vec3( 0.2, 0.2, 0.21 );
+	vec2 bay = abs( fract( vec2( x / 2.6, hit.y / 3.6 ) ) - 0.5 );
+	float window = ( 1.0 - smoothstep( 0.2, 0.3, bay.x ) ) * ( 1.0 - smoothstep( 0.24, 0.34, bay.y ) ) * ( 1.0 - smoothstep( 0.8, 2.6, soft ) );
+	wall = mix( wall, vec3( 0.05, 0.065, 0.08 ), max( 0.75 * window, 0.7 * ( 1.0 - smoothstep( 2.6, 3.4, hit.y ) ) ) );
+	wall *= air + sun * max( dot( - n, uSunDirW ), 0.0 );
+	float leaf = texture2D( uStyleNoise, vec2( x, hit.y * 1.4 ) * 0.045 ).r;
+	float tree = smoothstep( 0.5, 0.58, leaf ) * smoothstep( 2.4, 4.0, hit.y ) * ( 1.0 - smoothstep( 8.0, 12.0, hit.y ) );
+	wall = mix( wall, vec3( 0.05, 0.1, 0.025 ) * ( air + sun * 0.4 ), tree );
+	float roof = 7.0 + 8.0 * hash1( lot + 7.0 );
+	vec3 seen = mix( wall, sky, smoothstep( roof - soft, roof + soft, hit.y ) );
+	// Below the horizon: this sidewalk, the road, and the sidewalk across it.
+	float reach = away * from.y / max( - m.y, 1e-3 );
+	float road = smoothstep( 4.0, 4.6, reach ) * ( 1.0 - smoothstep( 14.0, 15.0, reach ) );
+	vec3 paving = mix( vec3( 0.42, 0.39, 0.34 ), vec3( 0.09, 0.095, 0.1 ), road ) * ( air + sun * 0.35 );
+	return mix( paving, seen, smoothstep( 18.0, 20.0, reach ) );
+}`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+		vec3 front = normalize( vec3( vColor.r, 0.0, vColor.g ) );
+		float code = floor( vColor.b + 0.5 );
+		float cell = mod( code, 8.0 ), wide = mod( floor( code / 8.0 ), 128.0 ) * 0.1, seed = floor( code / 1024.0 );
+		vec3 ray = normalize( vStyleW - cameraPosition );
+		vec3 face = inverseTransformDirection( normal, viewMatrix );
+		float blur = length( fwidth( vStyleW ) );
+		// The room, in its own axes: right along the front, up, and in from the street.
+		vec3 p = vec3( vPane.x, vStyleW.y, vPane.y );
+		vec3 d = vec3( dot( ray, vec3( front.z, 0.0, - front.x ) ), ray.y, max( - dot( ray, front ), 0.02 ) );
+		d.xy += vec2( equal( d.xy, vec2( 0.0 ) ) ) * 1e-4;
+		vec3 size = vec3( wide, 3.75, 4.5 + 3.0 * hash1( seed ) );
+		vec3 t3 = ( step( 0.0, d ) * size - p ) / d;
+		float t = min( t3.z, min( t3.x, t3.y ) );
+		vec3 q = p + d * t;
+		float soft = blur * ( 1.0 + t / max( length( vViewPosition ), 0.1 ) );
+		vec3 room, glow = vec3( 0.0 );
+		if ( t == t3.y ) {
+			// Floorboards, or a pale ceiling with rows of lights in it.
+			vec2 tile = abs( fract( vec2( q.x / 2.3 + 0.25, q.z / 1.9 + 0.3 ) ) - 0.5 );
+			glow = d.y > 0.0 ? vec3( step( tile.x, 0.27 ) * step( tile.y, 0.09 ) ) : glow;
+			room = d.y > 0.0 ? vec3( 0.42, 0.41, 0.39 ) : mix( vec3( 0.2, 0.13, 0.08 ), vec3( 0.3, 0.29, 0.27 ), step( 0.5, hash1( seed + 3.0 ) ) );
+		} else if ( t == t3.x ) room = scene( cell, q.z + seed, q.y, soft ).rgb * 0.7;
+		else room = scene( cell, q.x + seed * 0.37, q.y, soft ).rgb;
+		float open = fogColor.g + 0.35 * uSkyZenith.b; // how bright it is outside
+		float dusk = 1.0 - smoothstep( 0.27, 0.6, uSunDirW.y );
+		float own = mix( mix( 0.04, 0.3, dusk ), 0.92, uLit );
+		vec3 lamp = cell < 4.0 ? vec3( 1.0, 0.85, 0.64 ) : vec3( 1.0, 0.95, 0.87 );
+		// In the painted styles, which mirror nothing, the room is lighter instead.
+		float day = mix( 0.62, 0.2, uSheen ) * open;
+		vec3 inside = room * ( day * ( exp( - q.z * 0.9 ) + mix( 0.45, 0.1, uSheen ) ) + own * lamp ) + glow * lamp * mix( 0.45, 1.2, uLit );
+		float at = 0.75 - p.z;
+		if ( at > 0.0 ) {
+			vec3 o = p + d * ( at / d.z );
+			vec4 show = scene( cell + 8.0, o.x + seed * 0.61, o.y, blur );
+			show.a *= step( 0.0, o.y ) * step( o.y, 2.38 ) * step( 0.05, o.x ) * step( o.x, wide - 0.05 );
+			inside = mix( inside, show.rgb * ( day * 0.75 + own * lamp * 0.95 ), show.a );
+		}
+		// No two panes hang quite true: each tilts its reflection a little.
+		vec2 tilt = vec2( hash1( floor( vPane.x / 1.6 ) + seed ), hash1( floor( vPane.x / 1.6 ) + seed + 31.0 ) ) - 0.5;
+		vec3 mirror = normalize( reflect( ray, face ) + vec3( tilt.x, tilt.y, - tilt.x ) * 0.04 );
+		float fres = 0.1 + 0.9 * pow( 1.0 - clamp( - dot( ray, face ), 0.0, 1.0 ), 5.0 );
+		outgoingLight = mix( inside, street( vStyleW, mirror, face, blur ), clamp( fres * uSheen, 0.0, 0.92 ) );
+	}
+#include <opaque_fragment>`,
+      );
   };
-  return { canvas: c, uv };
+  mat.customProgramCacheKey = () => 'shop-glass';
+  return mat;
 }
 
 /** Builds storefronts for area.shops. Returns { group, segments, triangles, setNight(night), dispose() }. */
@@ -278,14 +485,13 @@ export function buildShops(shops = []) {
   if (!shops.length) return { group, segments: [], triangles: 0, setNight() {}, dispose() {} };
   const styles = shops.map(frontStyle);
   const atlas = makeSignAtlas(shops, styles);
-  const scenes = makeDisplayAtlas();
 
   const solid = new GeoBuilder(); // piers, frames, bulkheads, awnings
   const glass = new GeoBuilder();
   const signs = new GeoBuilder();
   const segments = [];
   const C = (hex) => new THREE.Color(hex);
-  const frameC = C('#2b2e30'), doorC = C('#3a444a'), white = C('#f1eee6'), backC = C('#1b1b1b'), paneC = C('#626466'), steelC = C('#9aa0a3');
+  const frameC = C('#2b2e30'), white = C('#f1eee6'), backC = C('#1b1b1b'), steelC = C('#9aa0a3');
   const rect4 = (uv) => [[uv[0], uv[2]], [uv[1], uv[2]], [uv[1], uv[3]], [uv[0], uv[3]]];
 
   shops.forEach((s, i) => {
@@ -301,6 +507,10 @@ export function buildShops(shops = []) {
       solid.box(cx, y, cz, bw, bh, bd, yaw, color, bottom);
     };
     const pierC = C(pier), trimC = pierC.clone().multiplyScalar(0.8);
+    // A pane from (u0, o0) to (u1, o1) on the plan, facing n: what the glass shader needs to look into the shop.
+    const cells = SCENES[kind] || SCENES.shop;
+    const inside = { r: nx, g: nz, b: cells[h % cells.length] + 8 * Math.min(127, Math.round(w * 10)) + 1024 * ((h >>> 9) % 64) };
+    const pane = (u0, o0, u1, o1, y0, n) => glass.quad(P(u0, y0, o0), P(u1, y0, o1), P(u1, H, o1), P(u0, H, o0), inside, n, [[u0 + hw, D - o0], [u1 + hw, D - o1], [u1 + hw, D - o1], [u0 + hw, D - o0]]);
 
     // Piers at both ends and a head beam carry the front out from the wall.
     const pw = 0.28;
@@ -311,11 +521,11 @@ export function buildShops(shops = []) {
     const dl = door - 0.62, dr = door + 0.62;
     const a0 = -hw + pw, a1 = hw - pw;
     const doorTop = Math.min(H - 0.15, 2.3);
-    glass.quad(P(dl + 0.1, 0.02, 0.05), P(dr - 0.1, 0.02, 0.05), P(dr - 0.1, H, 0.05), P(dl + 0.1, H, 0.05), doorC, n3, rect4(scenes.uv(kind, h, 1.2, 1)));
+    pane(dl + 0.1, 0.05, dr - 0.1, 0.05, 0.02, n3);
     for (const u of [dl + 0.07, door, dr - 0.07]) box(u, 0, 0.08, u === door ? 0.05 : 0.09, H, 0.07, frameC);
     box(door, doorTop, 0.08, 1.24, 0.08, 0.07, frameC);
     box(door + 0.12, 0.95, 0.13, 0.03, 0.4, 0.03, steelC);
-    for (const [u, sgn] of [[dl, 1], [dr, -1]]) glass.quad(P(u, 0.42, 0.02), P(u, 0.42, D), P(u, H, D), P(u, H, 0.02), paneC, [rx * sgn, 0, rz * sgn], rect4(scenes.uv(kind, h, 3, D)));
+    for (const [u, sgn] of [[dl, 1], [dr, -1]]) pane(u, 0.02, u, D, 0.42, [rx * sgn, 0, rz * sgn]);
 
     // Display windows either side: bulkhead, panes about 1.5 m wide, a transom rail.
     for (const [a, b] of [[a0, dl], [dr, a1]]) {
@@ -325,12 +535,7 @@ export function buildShops(shops = []) {
         continue;
       }
       box((a + b) / 2, 0, D / 2 + 0.02, bw, 0.42, D + 0.04, trimC);
-      const uv = scenes.uv(kind, h >>> 4, a + hw, bw);
-      const span = Math.max(1, Math.ceil(bw / 4.8)); // a scene is 4.8 m; longer windows repeat it
-      for (let k = 0; k < span; k++) {
-        const u0 = a + (bw * k) / span, u1 = a + (bw * (k + 1)) / span;
-        glass.quad(P(u0, 0.42, D), P(u1, 0.42, D), P(u1, H, D), P(u0, H, D), paneC, n3, rect4(span > 1 ? scenes.uv(kind, (h >>> 4) + k, 0, bw / span) : uv));
-      }
+      pane(a, D, b, D, 0.42, n3);
       const n = Math.max(1, Math.round(bw / 1.6));
       for (let k = 0; k <= n; k++) box(a + 0.03 + ((bw - 0.06) * k) / n, 0.42, D + 0.01, 0.06, H - 0.42, 0.07, frameC);
       if (H > 2.95) box((a + b) / 2, H - 0.55, D + 0.01, bw, 0.06, 0.07, frameC);
@@ -395,10 +600,10 @@ export function buildShops(shops = []) {
     return t;
   };
   const tex = atlas ? texture(atlas.canvas) : null;
-  const sceneTex = texture(scenes.canvas);
+  const roomTex = texture(makeRoomAtlas());
+  const lit = { value: 0 };
   const solidMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  // The room behind the glass is dim by day, under the street's reflection, and lit at night.
-  const glassMat = withGlass(new THREE.MeshLambertMaterial({ map: sceneTex, emissiveMap: sceneTex, emissive: 0xffffff, emissiveIntensity: 0.04, vertexColors: true }), { all: true, base: 0.2 });
+  const glassMat = shopGlass(new THREE.MeshLambertMaterial({ vertexColors: true }), roomTex, lit);
   const signMat = tex ? new THREE.MeshLambertMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0 }) : null;
   for (const [gb, mat, name, cast] of [[solid, solidMat, 'shop-fronts', true], [glass, glassMat, 'shop-glass', false], [signs, signMat, 'shop-signs', false]]) {
     const m = mat && (gb === solid ? gb.tiles(mat, { name, castShadow: cast }) : gb.mesh(mat, { name, castShadow: cast }));
@@ -413,12 +618,12 @@ export function buildShops(shops = []) {
     segments,
     triangles,
     setNight(night) {
-      glassMat.emissiveIntensity = night ? 0.95 : 0.04;
+      lit.value = night ? 1 : 0;
       if (signMat) signMat.emissiveIntensity = night ? 0.85 : 0;
     },
     dispose() {
       tex?.dispose();
-      sceneTex.dispose();
+      roomTex.dispose();
     },
   };
 }
