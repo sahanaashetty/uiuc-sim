@@ -502,7 +502,7 @@ const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
  *                          heights: { [osm id]: {h, eave, top} } (scripts/heights.mjs),
  *                          overrides: { [osm id or name]: {levels|height|min|material|name|outline|doors|skip, ...look} },
  *                          defaults: { [building type]: look } }  (looks: see LOOK_KEYS)
- * @returns {object} area  compact projected data, see README "Area data format"
+ * @returns {object} area  compact projected data, see places/README.md "Area data format"
  */
 export function processOverpass(raw, opts) {
   const { center, name = 'Unnamed place', size = 1000, extend = [], bbox = null, overrides = {}, defaults = {}, heights = {}, extra = {}, streets = [] } = opts;
