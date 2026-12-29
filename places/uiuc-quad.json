@@ -1914,6 +1914,16 @@
       "roofH": 4,
       "roofColor": "slate"
     },
+    "way/1374193525": {
+      "note": "the low block joining Leonard and Shelden Halls",
+      "wall": "georgian"
+    },
+    "way/1336286386": {
+      "note": "The Dean's two-storey base, mapped black; the tower starts at its top, so it has no roof edge",
+      "wall": "glass",
+      "tint": "#6b6f73",
+      "parapet": false
+    },
     "Roger Adams Laboratory": {
       "wall": "classical"
     },
@@ -2237,7 +2247,7 @@
     },
     "way/1316576406": {
       "note": "CIF roof slab on steel columns",
-      "min": 20.9,
+      "min": 21,
       "height": 21.6,
       "trim": "#2b2d30",
       "roofColor": "#cfcfcb",
@@ -13598,19 +13608,19 @@
         {
           "outer": [
             [
-              -711,
-              863
+              -697.6,
+              884
             ],
             [
               -687.2,
-              863
+              884
             ],
             [
               -687.2,
               919.6
             ],
             [
-              -711,
+              -697.6,
               919.6
             ]
           ],
@@ -13653,7 +13663,7 @@
               "color": "#e6eaec"
             }
           ],
-          "note": "low roofs behind the wing"
+          "note": "low roofs between the gym and the east gyms"
         },
         {
           "outer": [
@@ -14090,11 +14100,11 @@
               867.4
             ],
             [
-              -759.7,
+              -759.8,
               867.4
             ],
             [
-              -759.7,
+              -759.8,
               871
             ],
             [
@@ -14875,7 +14885,7 @@
             ]
           },
           "features": [],
-          "min": 13.1,
+          "min": 13.4,
           "roof": "vault",
           "vault": {
             "edgeColor": "#e6eaec",
@@ -16181,7 +16191,7 @@
           "note": "buttress pier",
           "outer": [
             [
-              -160.6,
+              -160.3,
               336.0
             ],
             [
@@ -16193,7 +16203,7 @@
               338.0
             ],
             [
-              -160.6,
+              -160.3,
               338.0
             ]
           ],
@@ -16225,7 +16235,7 @@
           "note": "buttress pier",
           "outer": [
             [
-              -160.6,
+              -160.3,
               348.6
             ],
             [
@@ -16237,7 +16247,7 @@
               350.6
             ],
             [
-              -160.6,
+              -160.3,
               350.6
             ]
           ],
@@ -17049,19 +17059,19 @@
               -263.5
             ],
             [
-              -105.9,
+              -106.4,
               -263.5
             ],
             [
-              -105.9,
+              -106.4,
               -246
             ],
             [
-              -75.1,
+              -74.6,
               -246
             ],
             [
-              -75.1,
+              -74.6,
               -263.5
             ],
             [
@@ -24857,11 +24867,11 @@
             ],
             [
               -811,
-              1112
+              1108
             ],
             [
               -818,
-              1112
+              1108
             ]
           ],
           "height": 13,

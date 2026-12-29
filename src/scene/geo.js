@@ -283,19 +283,27 @@ export function edgeNormals(ring, isHole = false) {
 }
 
 /**
- * Moves every edge of a ring outward (d > 0) or inward (d < 0) along its normal.
+ * Moves every edge of a ring outward (d > 0) or inward (d < 0) along its normal; d can be a list, one per edge.
  * Returns null when the result folds over itself (edge flips or crossings).
  */
 export function offsetRing(ring, d, isHole = false) {
   const n = ring.length;
   const normals = edgeNormals(ring, isHole);
+  const by = (i) => (typeof d === 'number' ? d : d[i]);
   const out = [];
   for (let i = 0; i < n; i++) {
     const n1 = normals[(i + n - 1) % n];
     const n2 = normals[i];
-    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    const c = n1[0] * n2[0] + n1[1] * n2[1];
+    const k = 1 + c;
     if (k < 0.15) return null; // spike: miter would shoot off
-    out.push([ring[i][0] + (d * (n1[0] + n2[0])) / k, ring[i][1] + (d * (n1[1] + n2[1])) / k]);
+    let d1 = by((i + n - 1) % n), d2 = by(i);
+    if (d1 !== d2 && c > 0.98) d1 = d2 = Math.max(d1, d2); // nearly one wall: it moves as one
+    if (d1 === d2) out.push([ring[i][0] + (d1 * (n1[0] + n2[0])) / k, ring[i][1] + (d1 * (n1[1] + n2[1])) / k]);
+    else {
+      const a = (d1 - c * d2) / (1 - c * c), b = (d2 - c * d1) / (1 - c * c);
+      out.push([ring[i][0] + a * n1[0] + b * n2[0], ring[i][1] + a * n1[1] + b * n2[1]]);
+    }
   }
   // Every edge must keep its direction...
   for (let i = 0; i < n; i++) {
@@ -313,6 +321,39 @@ export function offsetRing(ring, d, isHole = false) {
       }
   }
   return out;
+}
+
+/** A building's walls as [a, b, outward normal], from its outline and courtyards. */
+export function wallsOf(rings) {
+  return rings.flatMap((ring, i) => {
+    const normals = edgeNormals(ring, i > 0);
+    return ring.map((p, k) => [p, ring[(k + 1) % ring.length], normals[k]]);
+  });
+}
+
+/**
+ * Moves a part's ring out so that each edge clears, by `gap`, the walls it runs along of the outline the part is drawn
+ * over. The two follow the same real walls, but were simplified apart, so either can be the outer one.
+ */
+export function standProud(ring, walls, gap, isHole = false) {
+  const normals = edgeNormals(ring, isHole);
+  const by = ring.map((p, i) => {
+    const q = ring[(i + 1) % ring.length], n = normals[i];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    const t = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    let d = gap;
+    for (const [a, b, m] of walls) {
+      if (n[0] * m[0] + n[1] * m[1] < 0.998) continue; // faces another way
+      const [ua, ub] = [a, b].map((v) => (v[0] - p[0]) * t[0] + (v[1] - p[1]) * t[1]);
+      const [oa, ob] = [a, b].map((v) => (v[0] - p[0]) * n[0] + (v[1] - p[1]) * n[1]);
+      const lo = Math.max(0, Math.min(ua, ub)), hi = Math.min(len, Math.max(ua, ub));
+      if (hi - lo < 0.3) continue; // not side by side
+      const out = [lo, hi].map((u) => oa + ((ob - oa) * (u - ua)) / (ub - ua));
+      if (Math.max(...out.map(Math.abs)) < 0.5) d = Math.max(d, gap + Math.max(...out));
+    }
+    return d;
+  });
+  return offsetRing(ring, by, isHole) || offsetRing(ring, gap, isHole) || ring;
 }
 
 function segmentsCross(a, b, c, d) {

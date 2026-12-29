@@ -532,6 +532,16 @@ export function processOverpass(raw, opts) {
   const signs = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, lidar: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
+  // Halls mapped twice, each as a building and together as one multipolygon: only their own ways are drawn, or the
+  // two would share every wall. (A group with courtyards is drawn itself, as those are in no other outline.)
+  const isBuilding = (el) => el.tags?.building && el.tags.building !== 'no';
+  const ownWays = new Set((raw.elements || []).filter((el) => el.type === 'way' && isBuilding(el) && polygonsOf(el).length).map((el) => el.id));
+  const groupOf = new Map(); // way id → the group it is a block of
+  for (const el of raw.elements || []) {
+    if (el.type !== 'relation' || !isBuilding(el) || el.members?.some((m) => m.role === 'inner')) continue;
+    for (const m of el.members || []) if (m.type === 'way' && ownWays.has(m.ref)) groupOf.set(m.ref, el);
+  }
+
   /** Yields {outer, holes} polygons for a closed way or a multipolygon relation. */
   function polygonsOf(el) {
     if (el.type === 'way') {
@@ -584,7 +594,7 @@ export function processOverpass(raw, opts) {
     const h = tiers ? measured.base : h0;
     let added = null;
     // A place file can correct a footprint (its courtyards stay) and give an unnamed building its name.
-    const polys = polygonsOf(el);
+    const polys = polygonsOf(el.type === 'relation' ? { ...el, members: el.members?.filter((m) => groupOf.get(m.ref) !== el) } : el);
     if (override?.outline && polys[0]) polys[0].outer = cleanRing(override.outline.map(([x, z]) => [x, z]));
     for (const poly of polys) {
       if (!near(poly.outer)) continue;
@@ -594,7 +604,8 @@ export function processOverpass(raw, opts) {
       if (min > 0) b.min = r1(min);
       if (canopy) b.canopy = 1;
       if (s.holes.length) b.holes = s.holes.map(flat);
-      const label = override?.name || tags.name || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
+      const group = el.type === 'way' ? groupOf.get(el.id)?.tags.name : null;
+      const label = override?.name || tags.name || group || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
       if (label) b.name = label;
       if (override?.doors === false) doorless.add(b);
       if (!isPart && tags.building !== 'yes') b.use = tags.building;
@@ -694,7 +705,7 @@ export function processOverpass(raw, opts) {
       continue;
     }
 
-    if (tags.building && tags.building !== 'no') {
+    if (isBuilding(el)) {
       addBuilding(el, tags, false);
       continue;
     }
