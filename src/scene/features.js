@@ -782,6 +782,7 @@ function plainBand(ctx, spec, info) {
  * Free-standing stone pylons with a lantern on top, e.g. flanking an entrance: `at` is a list of
  * [x, z] points; h is the height to the top of the cap, w the shaft's width. With a `facade` recipe
  * the shaft is built of its masonry, e.g. a colonnade's brick piers with stone caps `cap` m high.
+ * `torch: true` makes them slim wooden torches.
  */
 function pylons(ctx, spec) {
   const c = C(spec.color || ctx.trim);
@@ -790,6 +791,15 @@ function pylons(ctx, spec) {
   const shaft = spec.facade && ctx.recipeStyle(spec.facade);
   for (const [x, z] of spec.at || []) {
     const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(x, z);
+    if (spec.torch) {
+      // A wooden torch: a slim post widening upward, with an iron cup and a flame-shaped lamp.
+      ctx.plain.cylinder(x, 0.3, z, w * 0.4, w * 0.75, h - 0.3, 8, c);
+      for (const y of [0.9, h - 0.8]) ctx.plain.cylinder(x, y, z, w * 0.85, w * 0.85, 0.07, 8, C('#1f1f1f'));
+      ctx.plain.cylinder(x, h, z, w * 0.75, w * 1.35, 0.22, 8, lamp);
+      ctx.plain.cylinder(x, h + 0.22, z, w * 0.9, 0.02, 0.34, 8, C('#f0c67a'));
+      ctx.circles.push([x, z, w]);
+      continue;
+    }
     ctx.plain.box(x, 0, z, w + 0.4, 0.7, w + 0.4, yaw, c.clone().multiplyScalar(0.92));
     if (shaft) masonryPrism(ctx, shaft, square(x, z, w, yaw), 0.7, h - cap);
     else ctx.plain.box(x, 0.7, z, w, h - cap - 0.7, w, yaw, c);
@@ -941,7 +951,83 @@ function steps(ctx, spec, info) {
   }
 }
 
-export const FEATURES = { columns, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
+/**
+ * An eight-sided corner tower (the Red Lion's): brick up to `brickTop`, a dark band, a stucco storey up to
+ * `height`, and a pointed roof. A plank door with a round head faces `face` (a compass side), a panel of red
+ * and yellow squares is set in the wall on either side of it, and small windows go round the top storey.
+ */
+function cornerTower(ctx, spec) {
+  const [cx, cz] = spec.at;
+  const r = spec.radius ?? 2.2, mid = spec.brickTop ?? 3.9, top = spec.height ?? 5.2;
+  const trim = C(spec.trim || ctx.trim), brick = C(spec.facade.color);
+  const door = Math.atan2(COMPASS[spec.face || 'NE'][1], COMPASS[spec.face || 'NE'][0]);
+  const corner = (k, rad) => [cx + rad * Math.cos(door + ((k - 0.5) * Math.PI) / 4), cz + rad * Math.sin(door + ((k - 0.5) * Math.PI) / 4)];
+  const ring = (rad) => Array.from({ length: 8 }, (_, k) => corner(k, rad));
+  masonryPrism(ctx, ctx.recipeStyle(spec.facade), ring(r), 0, mid);
+  masonryPrism(ctx, ctx.recipeStyle(spec.upper), ring(r), mid, top);
+  band(ctx.plain, [ring(r)], mid, 0.16, 0.08, trim);
+  band(ctx.plain, [ring(r)], top - 0.22, 0.22, 0.2, trim);
+  spire(ctx.roofs.pitched, ring(r + 0.4), top, spec.roofH ?? r * 1.3, cx, cz, C(spec.roofColor || ctx.roofC));
+  ctx.plain.cap([ring(r + 0.4)], top, trim.clone().multiplyScalar(0.7), false); // the soffit
+  const half = r * Math.sin(Math.PI / 8), out = r * Math.cos(Math.PI / 8);
+  const patch = (F, u, y, w, h, c, d = 0.03) => ctx.plain.quad(F.P(u - w / 2, y, d), F.P(u + w / 2, y, d), F.P(u + w / 2, y + h, d), F.P(u - w / 2, y + h, d), c, F.N);
+  for (let k = 0; k < 8; k++) {
+    const a = door + (k * Math.PI) / 4;
+    const F = frame(cx + out * Math.cos(a), cz + out * Math.sin(a), [-Math.sin(a), Math.cos(a)], [Math.cos(a), Math.sin(a)]);
+    archOpening(ctx.plain, F, 0, 0.46, mid + 0.3, top - 0.42, brick, { glass: true });
+    // Bricks showing through the stucco beside the corners.
+    for (const [u, y, w] of [[-1, 0.18, 0.4], [1, 0.32, 0.3], [-1, 0.62, 0.24], [1, 0.74, 0.42]]) patch(F, u * (half - w / 2), mid + y, w, 0.13, brick);
+    if (k === 0) {
+      const w = half * 1.35, wood = C('#8a7a66');
+      archOpening(ctx.plain, F, 0, w, 0.12, 2.75, brick.clone().multiplyScalar(0.8));
+      const sill = 2.75 - w / 2;
+      for (let i = 0; i < 6; i++) patch(F, (-0.5 + (i + 0.5) / 6) * w, 0.12, w / 6 - 0.015, sill - 0.12, wood.clone().multiplyScalar(i % 2 ? 0.92 : 1.05), 0.08);
+      for (const y of [0.5, 1.75]) patch(F, 0, y, w, 0.08, C('#1f1f1f'), 0.1); // iron straps
+      boxF(ctx.plain, F, 0, 0, 0.35, w + 0.5, 0.12, 0.7, C('#a9a296'));
+    } else if (k === 1 || k === 7) {
+      patch(F, 0, 0.92, 0.72, 1.36, trim, 0.03);
+      for (let i = 0; i < 8; i++) patch(F, ((i % 2) - 0.5) * 0.3, 1 + (i >> 1) * 0.3, 0.3, 0.3, C((i + (i >> 1)) % 2 ? '#c5312c' : '#f0c02e'), 0.05);
+    }
+  }
+  ctx.circles.push([cx, cz, r]);
+}
+
+/**
+ * A patio wall along `pts`: masonry `h` high with a dark cap and iron railings on it, and posts every
+ * `spacing` m, `postH` high, with a lantern on each. `gate: [i, u]` puts a plank gate u m along run i.
+ */
+function patioWall(ctx, spec) {
+  const g = ctx.plain, c = C(spec.color || '#f4f0e6'), trim = C(spec.trim || ctx.trim), iron = C('#1f1f1f');
+  const h = spec.h ?? 1.6, postH = spec.postH ?? 2.7, railH = postH - 0.35;
+  const post = ([x, z], yaw) => {
+    g.box(x, 0, z, 0.55, postH, 0.55, yaw, c);
+    g.box(x, postH, z, 0.68, 0.1, 0.68, yaw, c.clone().multiplyScalar(0.9));
+    g.box(x, postH + 0.1, z, 0.1, 0.14, 0.1, yaw, iron);
+    g.box(x, postH + 0.24, z, 0.22, 0.34, 0.22, yaw, C('#f3e2b4'));
+    g.cylinder(x, postH + 0.58, z, 0.2, 0.03, 0.2, 4, iron);
+  };
+  const { pts } = spec;
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const [p, q] = [pts[i], pts[i + 1]];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]), t = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    const F = frame(p[0], p[1], t, [t[1], -t[0]]);
+    boxF(g, F, len / 2, 0, 0, len, h, 0.3, c);
+    boxF(g, F, len / 2, h, 0, len, 0.09, 0.38, trim);
+    for (const y of [h + 0.2, railH - 0.12]) boxF(g, F, len / 2, y, 0, len, 0.035, 0.035, iron);
+    for (let u = 0.2; u < len; u += 0.2) boxF(g, F, u, h, 0, 0.022, railH - h, 0.022, iron);
+    const n = Math.max(1, Math.round(len / (spec.spacing ?? 3.5)));
+    for (let k = i ? 1 : 0; k <= n; k++) post(F.at((k * len) / n, 0), F.yaw);
+    if (spec.gate?.[0] === i) {
+      const u = spec.gate[1];
+      boxF(g, F, u, 0, 0, 1.6, 2.3, 0.44, c);
+      boxF(g, F, u, 2.3, 0, 1.75, 0.12, 0.56, trim);
+      for (const s of [-1, 1]) for (let k = 0; k < 6; k++) boxF(g, F, u + (k - 2.5) * 0.19, 0.05, s * 0.23, 0.18, 2.0, 0.04, C(k % 2 ? '#8a5638' : '#96603f'));
+    }
+    ctx.segments.push([...p, ...q]);
+  }
+}
+
+export const FEATURES = { columns, cornerTower, patioWall, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
 
 // ---------- wall details used by buildings.js ----------
 
