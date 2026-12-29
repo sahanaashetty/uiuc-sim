@@ -60,6 +60,7 @@ test('researched facades in the UIUC place file are well formed', () => {
       assert.ok(WINDOWS.includes(f.win || 'rect'), `${at}: window kind ${f.win}`);
       if (f.head) assert.ok(HEADS.includes(f.head), `${at}: head ${f.head}`);
       if (f.wall) assert.ok(WALLS.includes(f.wall), `${at}: wall ${f.wall}`);
+      if (f.lit != null) assert.ok(f.lit >= 0 && f.lit <= 1, `${at}: a share of its windows are lit`);
       for (const st of f.strips || []) {
         assert.ok(WALLS.includes(st.wall || 'plain'), `${at}: strip wall ${st.wall}`);
         assert.ok(Math.abs(st.offset ?? 0) + (st.w ?? 3) / 2 <= R.bay / 2 + 0.01, `${at}: strip inside its bay`);

@@ -209,6 +209,7 @@ A `facade` recipe draws one building's walls from photos of it. `bay` is the win
 | `head` | `keystone`, `stone`, `brick`, `cornice`, `surround`, `hood`, `voussoir`, `brickArch` or `none` |
 | `panes`, `lights` | Panes across and down; or uneven panes, row by row from the top: `[{ "h", "w": [0.45, 1.5, 0.45], "screens": [0] }]`, where `screens` lists the panes with insect screens |
 | `tint`, `blinds` | Glass color; a color for closed blinds behind it |
+| `lit` | The share of the windows with a light on at night, 0.38 unless set. Use 1 for a glazed entrance hall |
 | `hood`, `spandrel`, `pilasters` | A relieving arch over each window group; a panel from the window heads up to the next floor's sills (`spandrelUp`, m); piers between bays |
 | `band`, `sillBand`, `panel` | A belt course at the floor's top (its height in m) or at its sills; on a `none` floor, a recessed panel `[w, h]` |
 | `groups` | Several window groups in each bay instead of one, each with its own keys and an `offset` (m) from the bay's middle. `only` lists the bays of the texture a group is in, e.g. `[0, 2]` |
