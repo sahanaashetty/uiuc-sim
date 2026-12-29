@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { GeoBuilder, toPairs } from './geo.js';
 import { makeHedgeTexture, makeFenceTexture, makeGlowTexture } from './textures.js';
 import { PROP_KINDS } from '../osm/process.js';
-import { stylizeObject } from './styles.js';
+import { stylizeObject, styleUniforms } from './styles.js';
 
 const C = (hex) => new THREE.Color(hex);
 const COL = {
@@ -23,8 +23,6 @@ const COL = {
   blue: C('#264f8a'),
   stone: C('#b8ad97'),
   concrete: C('#a9a59c'),
-  glassPanel: C('#8ea2ab'),
-  panel: C('#d9d3c4'),
   yellow: C('#d8b03a'),
   white: C('#f1efe8'),
   gold: C('#c9a54a'),
@@ -48,11 +46,12 @@ export function buildProps(area, { quality = 'high' } = {}) {
   const pools = new GeoBuilder();
   const hedges = new GeoBuilder();
   const fences = new GeoBuilder();
+  const panes = new GeoBuilder(); // bus stops' glass, maps and signs
   const halos = [];
   const circles = [];
   const segments = [];
   const usa = area.center && area.center.lat > 24 && area.center.lat < 50 && area.center.lon > -125 && area.center.lon < -66;
-  const ctx = { solid, globes, pools, halos, circles, segments, usa, lines: area.lines || [] };
+  const ctx = { solid, globes, pools, panes, halos, circles, segments, usa, lines: area.lines || [] };
 
   for (const [x, z, k, yaw = 0, extra = 0] of area.props || []) {
     const kind = PROP_KINDS[k];
@@ -75,6 +74,7 @@ export function buildProps(area, { quality = 'high' } = {}) {
   add(hedges.mesh(new THREE.MeshLambertMaterial({ map: makeHedgeTexture(), vertexColors: true }), { name: 'hedges' }));
   const fenceMat = new THREE.MeshLambertMaterial({ map: makeFenceTexture(), color: COL.iron, alphaTest: 0.5, side: THREE.DoubleSide });
   add(fences.mesh(fenceMat, { name: 'fences' }));
+  if (panes.pos.length) add(panes.mesh(stopPanes(), { receiveShadow: false, name: 'bus-stop-panes' }), false);
   const globeMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: C('#ffd59a'), emissiveIntensity: 0 });
   add(globes.mesh(globeMat, { name: 'lamp-globes' }), false);
 
@@ -166,6 +166,74 @@ function buildPlanters(doors) {
   return group;
 }
 
+/**
+ * What bus stops show besides their frame, from one texture of three cells (each 2:3): clear glass, a
+ * route map and the stop's sign. The glass is nearly invisible face on and mirrors the sky at a slant.
+ */
+function stopPanes() {
+  const W = 256, H = 384;
+  const c = document.createElement('canvas');
+  c.width = W * 3;
+  c.height = H;
+  const g = c.getContext('2d');
+  const rect = (color, x, y, w, h) => {
+    g.fillStyle = color;
+    g.fillRect(x, y, w, h);
+  };
+  const text = (t, x, y, px, color) => {
+    g.font = `800 ${px}px "Helvetica Neue", Arial, sans-serif`;
+    g.textAlign = 'center';
+    g.fillStyle = color;
+    g.fillText(t, x, y);
+  };
+  rect('rgba(206,224,226,.12)', 0, 0, W, H);
+  g.strokeStyle = 'rgba(188,214,206,.5)'; // the cut edges of the glass catch the light
+  g.lineWidth = 12;
+  g.strokeRect(0, 0, W, H);
+  // A street grid with the routes over it.
+  rect('#eef0ea', W, 0, W, H);
+  rect('#23405f', W, 0, W, 46);
+  text('BUS ROUTES', W * 1.5, 34, 26, '#f4f4ef');
+  for (let k = 0; k < 7; k++) rect('#cfd4cd', W + 24 + k * 34, 62, 4, 230);
+  for (let k = 0; k < 7; k++) rect('#cfd4cd', W + 14, 72 + k * 34, 228, 4);
+  [['#c8372d', [58, 62, 58, 176, 194, 176, 194, 292]], ['#2f7d4c', [14, 108, 126, 108, 126, 292]], ['#d99a26', [14, 244, 160, 244, 160, 74, 242, 74]], ['#3a62a8', [92, 292, 92, 142, 242, 142]]].forEach(([color, p]) => {
+    g.strokeStyle = color;
+    g.lineWidth = 7;
+    g.beginPath();
+    for (let i = 0; i < p.length; i += 2) g.lineTo(W + p[i], p[i + 1]);
+    g.stroke();
+  });
+  for (let k = 0; k < 5; k++) rect('#8b9089', W + 18, 310 + k * 13, 206 - (k % 3) * 34, 5);
+  rect('#b5261f', W * 2, 0, W, H);
+  g.strokeStyle = '#f4f1ea';
+  g.lineWidth = 8;
+  g.strokeRect(W * 2 + 14, 14, W - 28, H - 28);
+  text('BUS', W * 2.5, 172, 98, '#f4f1ea');
+  text('STOP', W * 2.5, 278, 82, '#f4f1ea');
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  const mat = new THREE.MeshLambertMaterial({ map, transparent: true, depthWrite: false });
+  mat.userData.noSnow = true;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uSheen: styleUniforms.uSheen, uSkyZenith: styleUniforms.uSkyZenith });
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <fog_pars_fragment>', '#include <fog_pars_fragment>\nuniform float uSheen;\nuniform vec3 uSkyZenith;')
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+		float slant = 1.0 - clamp( dot( normal, normalize( vViewPosition ) ), 0.0, 1.0 );
+		float fres = ( 0.06 + 0.94 * pow( slant, 5.0 ) ) * uSheen * step( diffuseColor.a, 0.9 );
+		outgoingLight = mix( outgoingLight, mix( fogColor, uSkyZenith, 0.25 ), fres );
+		diffuseColor.a = mix( diffuseColor.a, 0.8, fres );
+	}
+#include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'stop-panes';
+  return mat;
+}
+
 // ---------- props ----------
 
 const PROPS = {
@@ -236,23 +304,78 @@ const PROPS = {
     circles.push([x, z, 0.18]);
   },
 
-  bus({ solid, segments, circles }, x, z, yaw, shelter) {
+  /** A bus stop's sign on its pole and, at the bigger stops, a glass shelter open to the road. */
+  bus({ solid, globes, pools, panes, segments, circles }, x, z, yaw, shelter) {
     const P = placer(x, z, yaw);
-    const box = (lx, y, lz, w, h, d, c) => {
+    const box = (lx, y, lz, w, h, d, c, to = solid) => {
       const [px, pz] = P(lx, lz);
-      solid.box(px, y, pz, w, h, d, yaw, c, true);
+      to.box(px, y, pz, w, h, d, yaw, c, true);
+    };
+    // A cell of the panes' texture from a to b (local x, z), left to right as seen from its face.
+    const pane = (a, b, y0, y1, cell) => {
+      const [p, q] = [P(...a), P(...b)], u0 = (cell + 0.01) / 3, u1 = (cell + 0.99) / 3;
+      panes.quad([p[0], y0, p[1]], [q[0], y0, q[1]], [q[0], y1, q[1]], [p[0], y1, p[1]], COL.white, [p[1] - q[1], 0, q[0] - p[0]], [[u0, 0.01], [u1, 0.01], [u1, 0.99], [u0, 0.99]]);
     };
     if (shelter) {
-      for (const [lx, lz] of [[-1.6, -0.7], [1.6, -0.7], [-1.6, 0.7], [1.6, 0.7]]) box(lx, 0, lz, 0.08, 2.4, 0.08, COL.pole);
-      box(0, 2.4, 0, 3.5, 0.12, 1.75, C('#5d6468'));
-      box(0, 0.25, -0.7, 3.12, 1.95, 0.03, COL.glassPanel);
-      box(1.6, 0.25, 0, 0.04, 1.95, 1.3, COL.panel);
-      box(0, 0.44, -0.45, 1.8, 0.05, 0.36, COL.steel);
-      segments.push([...P(-1.6, -0.72), ...P(1.6, -0.72)], [...P(1.6, -0.72), ...P(1.6, 0.6)]);
+      const black = C('#1d2022');
+      for (const [lx, lz] of [[-1.6, -0.7], [0, -0.7], [1.6, -0.7], [-1.6, 0.7], [1.6, 0.7]]) {
+        const [px, pz] = P(lx, lz);
+        solid.cylinder(px, 0, pz, 0.12, 0.06, 0.09, 8, black);
+        solid.cylinder(px, 0.09, pz, 0.05, 0.05, 2.3, 8, black, false);
+      }
+      // Glass along the back and at both ends, between a rail held off the ground and one under the roof.
+      for (const y of [0.32, 2.2]) {
+        box(0, y, -0.7, 3.2, 0.06, 0.04, black);
+        box(1.6, y, 0, 0.04, 0.06, 1.4, black);
+        box(-1.6, y, y < 1 ? -0.35 : 0, 0.04, 0.06, y < 1 ? 0.7 : 1.4, black);
+      }
+      box(0, 2.2, 0.7, 3.2, 0.09, 0.05, black);
+      for (const [a, b] of [[[-1.55, -0.7], [-0.05, -0.7]], [[0.05, -0.7], [1.55, -0.7]], [[1.6, 0.65], [1.6, -0.65]], [[-1.6, 0], [-1.6, -0.65]]]) {
+        pane(a, b, 0.4, 2.19, 0);
+        pane(b, a, 0.4, 2.19, 0);
+      }
+      // The roof: a shallow arch, black over a pale underside, on ribs.
+      const arch = [[-0.95, 2.24], [-0.6, 2.43], [-0.1, 2.54], [0.45, 2.53], [0.9, 2.42], [1.2, 2.28]];
+      const slab = (x0, x1, by, c, up) => {
+        for (let k = 1; k < arch.length; k++) {
+          const [[z0, y0], [z1, y1]] = [arch[k - 1], arch[k]];
+          const q = [[x0, z0, y0], [x1, z0, y0], [x1, z1, y1], [x0, z1, y1]].map(([lx, lz, y]) => {
+            const [px, pz] = P(lx, lz);
+            return [px, y + by, pz];
+          });
+          solid.quad(...q, c, [0, up, 0]);
+        }
+      };
+      slab(-1.85, 1.85, 0.06, black, 1);
+      slab(-1.85, 1.85, 0.01, C('#e9ebe6'), -1);
+      for (const lx of [-1.82, -0.9, 0, 0.9, 1.82])
+        for (let k = 1; k < arch.length; k++) {
+          const [a, b] = [arch[k - 1], arch[k]].map(([lz, y]) => {
+            const [px, pz] = P(lx, lz);
+            return [px, y, pz];
+          });
+          solid.beam(a, b, 0.035, black);
+        }
+      box(0, 2.21, 1.2, 3.72, 0.12, 0.05, black);
+      box(0, 2.18, -0.95, 3.72, 0.1, 0.05, black);
+      box(0, 2.42, 0.1, 2.6, 0.03, 0.09, C('#f4efe2'), globes);
+      const [gx, gz] = P(0, 0.2), r = 3.2;
+      pools.quad([gx - r, 0.03, gz - r], [gx + r, 0.03, gz - r], [gx + r, 0.03, gz + r], [gx - r, 0.03, gz + r], COL.white, [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
+      // A slatted bench, and a map beside it that shows on both sides of the glass.
+      for (const lz of [-0.52, -0.4, -0.28]) box(-0.78, 0.44, lz, 1.4, 0.03, 0.09, COL.iron);
+      for (const lx of [-1.35, -0.2]) box(lx, 0, -0.4, 0.05, 0.44, 0.3, black);
+      box(0.8, 0.92, -0.7, 0.72, 1.06, 0.05, black);
+      pane([0.48, -0.67], [1.12, -0.67], 0.97, 1.93, 1);
+      pane([1.12, -0.73], [0.48, -0.73], 0.97, 1.93, 1);
+      segments.push([...P(-1.6, -0.72), ...P(1.6, -0.72)], [...P(1.6, -0.72), ...P(1.6, 0.6)], [...P(-1.6, -0.72), ...P(-1.6, 0)]);
     }
-    const [sx, sz] = P(shelter ? -2.1 : 0, 0.3);
-    solid.cylinder(sx, 0, sz, 0.04, 0.04, 2.9, 6, COL.steel);
-    solid.box(sx, 2.25, sz, 0.48, 0.62, 0.03, yaw, COL.blue, true);
+    // The sign faces the traffic, both ways.
+    const lx = shelter ? -2.1 : 0;
+    const [sx, sz] = P(lx, 0.3);
+    solid.cylinder(sx, 0, sz, 0.03, 0.03, 2.9, 6, COL.steel);
+    box(lx, 2.38, 0.3, 0.07, 0.48, 0.32, COL.red);
+    pane([lx + 0.038, 0.46], [lx + 0.038, 0.14], 2.38, 2.86, 2);
+    pane([lx - 0.038, 0.14], [lx - 0.038, 0.46], 2.38, 2.86, 2);
     circles.push([sx, sz, 0.1]);
   },
 
