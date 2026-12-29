@@ -84,10 +84,15 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
     pick,
     obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments, ...shops.segments] },
     get triangles() {
-      const blobs = style?.foliage === 'blobs' ? treeLayer.blobTriangles : 0;
-      return baseTriangles + blobs + (grass?.mesh.visible ? grass.blades * 2 : 0);
+      return baseTriangles + treeLayer.foliageTriangles + (grass?.mesh.visible ? grass.blades * 2 : 0);
     },
     timings,
+    /** 'spring', 'summer' or 'fall': the painted styles' trees change colour. */
+    setSeason(season) {
+      if (conditions.season === season) return;
+      conditions.season = season;
+      treeLayer.setPalette(style?.palette || null, conditions);
+    },
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
@@ -137,7 +142,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       ground.setSun(dir);
     },
     update(t, camera) {
-      treeLayer.update(t);
+      treeLayer.update(t, camera);
       water.update(t);
       if (camera) ground.update(camera);
       if (grass?.mesh.visible && camera) grass.update(camera, t);

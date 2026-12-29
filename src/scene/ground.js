@@ -10,6 +10,7 @@ import { outsideCircles, roadJunctions } from '../osm/streets.js';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms, tintFor } from './styles.js';
 import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
+import { paintUniforms, PAINT_GLSL, LAWN_GLSL } from './painterly.js';
 import { areaBounds } from '../osm/process.js';
 
 export const GROUND_COLORS = {
@@ -146,10 +147,13 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     shader.uniforms.uCenter = { value: new THREE.Vector2(G.cx, G.cz) };
     shader.uniforms.uGrain = styleUniforms.uGrain;
     Object.assign(shader.uniforms, uniforms);
+    shader.uniforms.uPaint = paintUniforms.uPaint;
+    shader.uniforms.uLawnColors = paintUniforms.uLawnColors;
+    shader.uniforms.uLawnNoise = styleUniforms.uStyleNoise;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform vec2 uSize;\nuniform vec2 uCenter;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\n${WEATHER_GLSL}`,
+        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform vec2 uSize;\nuniform vec2 uCenter;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\nuniform sampler2D uLawnNoise;\n${PAINT_GLSL}\n${LAWN_GLSL}\n${WEATHER_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
@@ -157,6 +161,9 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         vec3 m = texture2D(uMask, vMapUv).rgb;
         vec2 w = vec2((vMapUv.x - 0.5) * uSize.x, (0.5 - vMapUv.y) * uSize.y) + uCenter;
         diffuseColor.rgb *= clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0) * uTintGrass + m.r * uTintAsphalt + m.g * uTintPaved + m.b * uTintPavers;
+        // Painterly: lawns drift between four greens; bare dirt, sand and water keep their own colour.
+        float turf = clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0) * smoothstep(0.98, 1.12, diffuseColor.g / max(diffuseColor.r, 1e-3)) * uPaint;
+        diffuseColor.rgb = mix(diffuseColor.rgb, lawnColor(uLawnNoise, w), turf);
         float nA = texture2D(uNoise, w * 0.31).r;
         float nB = texture2D(uNoise, w * 1.7).r;
         float nC = texture2D(uNoise, w * 0.043).r;

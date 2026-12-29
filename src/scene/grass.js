@@ -7,7 +7,8 @@
 // small flower instead of a blade.
 
 import * as THREE from 'three';
-import { stylizeMaterial } from './styles.js';
+import { stylizeMaterial, styleUniforms } from './styles.js';
+import { paintUniforms, LAWN_GLSL } from './painterly.js';
 import { weatherUniforms, windVector } from './weather.js';
 
 const GRASS_HEAD = /* glsl */ `
@@ -25,6 +26,9 @@ uniform vec2 uWind;
 uniform float uFlowerShare;
 uniform vec3 uFlowers[ 4 ];
 varying vec3 vGrass;
+varying vec3 vPet;
+uniform sampler2D uNz;
+${LAWN_GLSL}
 float grassHash( vec2 p ) {
 	vec3 p3 = fract( vec3( p.xyx ) * 0.1031 );
 	p3 += dot( p3, p3.yzx + 33.33 );
@@ -46,32 +50,38 @@ const GRASS_BEGIN = /* glsl */ `
 	vec2 guv = vec2( ( base.x - uFrame.x ) / ( 2.0 * uFrame.z ) + 0.5, 0.5 - ( base.y - uFrame.y ) / ( 2.0 * uFrame.w ) );
 	float lawn = textureLod( uLawn, guv, 0.0 ).r;
 	float grow = smoothstep( 0.45, 0.7, lawn ) * fade * ( 1.0 - smoothstep( 0.15, 0.6, uSnowCover ) );
-	vec3 ground = textureLod( uGroundMap, guv, 0.0 ).rgb * uGrassTint;
+	vec3 ground = lawnColor( uNz, base );
+	vPet = vec3( 0.0 );
+	float tuft = textureLod( uNz, base * 0.11, 0.0 ).r;
+	float bed = smoothstep( 0.55, 0.66, textureLod( uNz, base.yx * 0.043 + 0.13, 0.0 ).r );
 	vec3 transformed;
-	if ( h3 < uFlowerShare ) {
+	if ( h3 < uFlowerShare * ( 0.05 + 2.2 * bed ) ) {
 		// A flower: a small coloured diamond facing the camera, at the top of the grass.
 		vec3 toCam = normalize( vec3( uCam.x - base.x, 0.0, uCam.z - base.y ) + 1e-4 );
 		vec3 across = vec3( -toCam.z, 0.0, toCam.x );
 		vec2 d = corner == 0 || corner == 3 ? vec2( -1.0, 0.0 ) : corner == 1 ? vec2( 0.0, -1.0 ) : corner == 2 || corner == 4 ? vec2( 1.0, 0.0 ) : vec2( 0.0, 1.0 );
-		float size = 0.036 * grow;
+		float size = ( 0.05 + 0.025 * h2 ) * grow;
+		vPet = vec3( d, 1.0 );
 		transformed = vec3( base.x, ( 0.2 + 0.08 * h1 ) * grow, base.y ) + ( across * d.x + vec3( 0.0, d.y, 0.0 ) ) * size;
-		int pick = int( h2 * 3.999 );
+		if ( grow < 0.06 ) transformed = vec3( 0.0, -9000.0, 0.0 );
+		int pick = int( fract( textureLod( uNz, base * 0.021, 0.0 ).r * 9.0 + 0.25 * h2 ) * 3.999 );
 		vGrass = pick == 0 ? uFlowers[ 0 ] : pick == 1 ? uFlowers[ 1 ] : pick == 2 ? uFlowers[ 2 ] : uFlowers[ 3 ];
 	} else {
 		// A blade: a tapered quad, leaning downwind, with a slow wave rolling across the field.
 		float side = corner == 1 || corner == 2 || corner == 4 ? 1.0 : -1.0;
 		float top = corner == 2 || corner == 4 || corner == 5 ? 1.0 : 0.0;
-		float height = ( 0.11 + 0.17 * h3 ) * grow;
+		float height = ( 0.07 + 0.1 * h3 + 0.24 * smoothstep( 0.45, 0.75, tuft ) * ( 0.5 + h2 ) ) * grow;
 		float a = h1 * 43.98;
 		vec2 across = vec2( cos( a ), sin( a ) );
 		float wave = sin( dot( base, uWind ) * 0.08 - uTime * ( 1.1 + uWindSway ) );
 		float lean = ( 0.25 + 0.6 * uWindSway ) * ( 0.65 + 0.35 * wave ) + 0.12 * sin( uTime * 2.1 + h2 * 40.0 );
 		vec2 wdir = length( uWind ) > 0.01 ? normalize( uWind ) : vec2( 0.7, 0.7 );
 		transformed = vec3( base.x, 0.0, base.y );
-		transformed.xz += across * 0.028 * side * ( 1.0 - 0.85 * top );
+		transformed.xz += across * ( 0.016 + 0.03 * height ) * side * ( 1.0 - 0.94 * top );
 		transformed.xz += wdir * lean * height * top;
 		transformed.y = height * top * ( 1.0 - 0.25 * lean * lean );
-		vGrass = ground * mix( 0.78, 1.14, top ) * ( 0.9 + 0.2 * h2 );
+		if ( grow < 0.06 ) transformed = vec3( 0.0, -9000.0, 0.0 );
+		vGrass = ground * mix( vec3( 0.74, 0.86, 0.9 ), vec3( 1.2, 1.14, 1.02 ) + 0.1 * wave, top ) * ( 0.92 + 0.16 * h2 );
 	}
 `;
 
@@ -84,8 +94,8 @@ const GRASS_BEGIN = /* glsl */ `
  * @returns {{ mesh, update(camera, t), setWind(weather), setFlowers(colors), dispose() }}
  */
 export function buildGrass({ lawn, groundMap, frame, grassTint, quality = 'high' }) {
-  const radius = quality === 'high' ? 30 : 18;
-  const cell = quality === 'high' ? 0.2 : 0.28;
+  const radius = quality === 'high' ? 34 : 18;
+  const cell = quality === 'high' ? 0.115 : 0.28;
   const N = Math.ceil((2 * radius) / cell);
   const lawnTex = new THREE.CanvasTexture(lawn);
   lawnTex.colorSpace = THREE.NoColorSpace;
@@ -113,7 +123,7 @@ export function buildGrass({ lawn, groundMap, frame, grassTint, quality = 'high'
   const material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
   material.userData.noSnow = true; // blades lie down under snow instead (below)
   material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, uniforms, { uLawnColors: paintUniforms.uLawnColors, uNz: styleUniforms.uStyleNoise });
     shader.uniforms.uWindSway = weatherUniforms.uWindSway;
     shader.uniforms.uSnowCover = weatherUniforms.uSnowCover;
     shader.vertexShader = shader.vertexShader
@@ -121,8 +131,10 @@ export function buildGrass({ lawn, groundMap, frame, grassTint, quality = 'high'
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3( 0.0, 1.0, 0.0 ); // lit like the ground under it')
       .replace('#include <begin_vertex>', GRASS_BEGIN);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vGrass;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\n\tdiffuseColor.rgb *= vGrass;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGrass;\nvarying vec3 vPet;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+	diffuseColor.rgb *= vGrass;
+	if ( vPet.z > 0.5 ) { float r = length( vPet.xy ); float a = atan( vPet.y, vPet.x ); if ( r > 0.42 + 0.26 * abs( cos( a * 2.5 ) ) ) discard; diffuseColor.rgb = mix( vec3( 1.0, 0.72, 0.18 ), vGrass, step( 0.17, r ) ); }`)
       // Blades are lit like the lawn under them: straight up, on both faces. (The geometry has no
       // normals, so three shades it flat, from each blade's slant; that left half of them dark.)
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n\tnormal = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );');
