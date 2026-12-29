@@ -185,6 +185,8 @@ export const styleUniforms = {
   uBrush: { value: 0 }, // low-frequency colour variation, so surfaces look brushed
   uAerial: { value: 0 }, // distance takes saturation out and pulls colours toward the sky
   uSheen: { value: 0 }, // sky reflected in roofs seen at a grazing angle (buildings.js); Realistic only
+  uSkyZenith: { value: new THREE.Color(0.1, 0.24, 0.6) }, // the sky overhead and the sun's direction, for reflections in glass (sky.js)
+  uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
   uStyleNoise: { value: null }, // tiling noise for the brush (set once by main.js)
 };
 

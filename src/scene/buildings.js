@@ -9,10 +9,11 @@ import {
   GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
 import {
-  FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays,
+  FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
   makeFacadeTextures, makeRoofTextures, makeRecipeTextures, recipeClass, averageColor,
 } from './textures.js';
 import { tintFor, styleUniforms } from './styles.js';
+import { addGable, addVault, fitsVault, vaultFrame } from './vault.js';
 import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney, sideOf } from './features.js';
 
 const col = (hex) => new THREE.Color(hex);
@@ -148,6 +149,49 @@ function withSheen(mat, k) {
   return mat;
 }
 
+/**
+ * Window glass mirrors the sky: horizon to zenith with clouds, the dark street below the horizon, and
+ * the sun's glint, stronger at a grazing angle (Fresnel). `all`: the whole material is glass; otherwise
+ * only where the facade map is marked (textures.js, markGlass). `base` is how much it reflects head-on.
+ * Realistic only (uSheen). Works on materials stylized by styles.js, which adds vStyleW and uStyleNoise.
+ */
+export function withGlass(mat, { all = false, base = 0.16 } = {}) {
+  const uBase = { value: base };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uSheen: styleUniforms.uSheen, uSkyZenith: styleUniforms.uSkyZenith, uSunDirW: styleUniforms.uSunDirW, uMirror: uBase });
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uSheen;\nuniform float uMirror;\nuniform vec3 uSkyZenith;\nuniform vec3 uSunDirW;')
+      .replace(
+        '#include <opaque_fragment>',
+        `#ifdef USE_FOG
+	if ( uSheen > 0.0 ) {
+		float pane = ${all ? '1.0' : 'clamp( ( 1.0 - sampledDiffuseColor.a ) * 2.0, 0.0, 1.0 )'};
+		if ( pane > 0.01 ) {
+			vec3 toEye = normalize( vViewPosition );
+			// No two panes hang quite true: each square of wall tilts its reflection a little.
+			vec3 cell = floor( vStyleW / 1.7 );
+			vec2 tilt = fract( sin( vec2( dot( cell, vec3( 12.99, 78.23, 37.72 ) ), dot( cell, vec3( 39.35, 11.14, 83.16 ) ) ) ) * 4375.85 ) - 0.5;
+			vec3 mirror = inverseTransformDirection( reflect( - toEye, normal ), viewMatrix );
+			mirror = normalize( mirror + vec3( tilt.x, tilt.y, - tilt.x ) * 0.05 );
+			float up = max( mirror.y, 0.0 );
+			vec3 sky = mix( fogColor, uSkyZenith, sqrt( up ) );
+			float puff = texture2D( uStyleNoise, mirror.xz / ( up + 0.15 ) * 0.2 ).r;
+			sky = mix( sky, mix( fogColor, vec3( 1.0 ), 0.6 ) * min( 1.0, dot( fogColor, vec3( 0.6 ) ) + 0.1 ), smoothstep( 0.5, 0.74, puff ) * 0.6 * smoothstep( 0.0, 0.2, up ) );
+			vec3 street = fogColor * vec3( 0.3, 0.31, 0.29 );
+			sky = mix( street, sky, smoothstep( -0.1, 0.06, mirror.y ) );
+			sky += uSunRef * pow( max( dot( mirror, uSunDirW ), 0.0 ), 500.0 ) * ( 1.0 - uOvercast ) * 1.5;
+			float fres = uMirror + ( 1.0 - uMirror ) * pow( 1.0 - clamp( dot( normal, toEye ), 0.0, 1.0 ), 5.0 );
+			outgoingLight = mix( outgoingLight, sky, clamp( fres * pane * uSheen, 0.0, 0.92 ) );
+		}
+	}
+#endif
+#include <opaque_fragment>`,
+      );
+  };
+  mat.customProgramCacheKey = () => `glass${all ? 'All' : ''}`;
+  return mat;
+}
+
 /** Builds every visible building and part. Returns { group, setNight, setLook, setPalette, triangles, circles }. */
 export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 'detailed' } = {}) {
   const scale = quality === 'high' ? 2 : 1;
@@ -166,6 +210,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   const specs = { ...FACADES };
   const B = {
     plain: new GeoBuilder(),
+    panes: new GeoBuilder(), // modelled glass: vault windows, atriums
     roofs,
     circles: [],
     specs,
@@ -199,6 +244,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   for (const [style, gb] of Object.entries(facadeB)) {
     const t = textures[style];
     const mat = new THREE.MeshLambertMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffffff, emissiveIntensity: 0, vertexColors: true });
+    withGlass(mat, { base: style === 'glass' || style === 'curtain' || specs[style].recipe?.mirror ? 0.34 : 0.16 });
     facadeMats[style] = mat;
     triangles += gb.triangles;
     const m = gb.mesh(mat, { name: `facade-${style}` });
@@ -213,9 +259,14 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     if (m) group.add(m);
   }
   const plainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-  const pm = B.plain.mesh(plainMat, { name: 'building-trim-doors' });
-  plainMat.userData.vAvg = meanVertexColor(pm?.geometry);
+  const pm = B.plain.tiles(plainMat, { name: 'building-trim-doors' });
+  plainMat.userData.vAvg = meanVertexColor(B.plain.geometry());
   if (pm) group.add(pm);
+  triangles += B.panes.triangles;
+  const paneMat = withGlass(new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x000000 }), { all: true, base: 0.26 });
+  const panes = B.panes.mesh(paneMat, { name: 'building-panes' });
+  paneMat.userData.vAvg = meanVertexColor(panes?.geometry);
+  if (panes) group.add(panes);
   for (const [kind, gb] of Object.entries(roofs)) {
     triangles += gb.triangles;
     const m = gb.mesh(roofMats[kind], { name: `roofs-${kind}` });
@@ -243,6 +294,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     for (const [style, mat] of Object.entries(masonryMats)) tint(mat, classOf(style) || 'stone', textureAverage(mat.map));
     for (const [kind, mat] of Object.entries(roofMats)) tint(mat, ROOF_CLASS[kind], textureAverage(mat.map));
     tint(plainMat, 'trim', new THREE.Color(1, 1, 1));
+    tint(paneMat, 'glass', new THREE.Color(1, 1, 1));
   };
   return {
     group,
@@ -251,6 +303,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     setPalette,
     setNight(night) {
       for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
+      paneMat.emissive.set(night ? 0x6b5230 : 0x000000);
     },
     /** Swaps facade and roof textures to the 'detailed' or 'clean' (painted) look. Night maps stay. */
     setLook(next) {
@@ -283,7 +336,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
 function addBuilding(b, B) {
   const { plain, roofs, specs } = B;
   const look = b.look || {};
-  const r = rng(hashString(b.id));
+  const r = rng(hashString(b.seed || b.id)); // blocks of one building share its wall style
   let outer = toPairs(b.outer);
   let holes = (b.holes || []).map(toPairs);
   if (b.over) {
@@ -313,7 +366,15 @@ function addBuilding(b, B) {
   const roofRing = look.roofSimplify ? simplifyClosed(outer, look.roofSimplify) : outer;
   let roofH = 0;
   let inset = null;
-  if (/dome|onion|round/.test(shape)) roofH = look.roofH || b.roofH || (shape === 'round' ? eqR * 0.45 : eqR * (eqR > 10 ? 0.6 : 0.9));
+  if (shape === 'vault' && !fitsVault(outer, look.vault?.across)) shape = 'flat';
+  // A gable needs a plain oblong to sit on; anything else keeps the hipped roof.
+  if (shape === 'gabled' && !fitsVault(roofRing)) shape = 'hipped';
+  const openVault = shape === 'vault' && look.vault?.endWalls === 'open'; // a canopy: roof only, no walls
+  if (shape === 'vault') roofH = look.vault?.rise ?? Math.min(b.h - min, eqR * 0.4);
+  else if (shape === 'gabled') {
+    const half = vaultFrame(roofRing).a;
+    roofH = look.roofH || b.roofH || (b.eave ? Math.max(1.2, Math.min(b.h - b.eave, half * 1.4)) : Math.min(Math.max(half * 0.7, 1.4), 7));
+  } else if (/dome|onion|round/.test(shape)) roofH = look.roofH || b.roofH || (shape === 'round' ? eqR * 0.45 : eqR * (eqR > 10 ? 0.6 : 0.9));
   else if (shape !== 'flat' && shape !== 'skillion') {
     const xs = roofRing.map((p) => p[0]);
     const zs = roofRing.map((p) => p[1]);
@@ -328,12 +389,14 @@ function addBuilding(b, B) {
         const ring = offsetRing(roofRing, -want);
         if (ring) inset = { d: want, ring };
       }
-      roofH = look.roofH || b.roofH || (shape === 'pyramidal' ? Math.min(inset.d * 1.5, 14) : shape === 'mansard' ? 4.2 : Math.min(Math.max(inset.d * 0.8, 1.4), 7));
+      const measured = b.eave ? Math.max(1.2, Math.min(b.h - b.eave, inset.d * 1.3, 8)) : 0; // eave and ridge from LiDAR
+      roofH = look.roofH || b.roofH || measured || (shape === 'pyramidal' ? Math.min(inset.d * 1.5, 14) : shape === 'mansard' ? 4.2 : Math.min(Math.max(inset.d * 0.8, 1.4), 7));
     }
   }
   const top = b.h;
-  let wallTop = look.wallTop ?? (b.roofOnly ? min : b.hTag || b.roofH ? top - roofH : top);
-  if (!b.roofOnly && wallTop < min + 1) wallTop = Math.min(Math.max(top, min + 1), min + 1);
+  let wallTop = look.wallTop ?? (b.roofOnly ? min : b.hTag || b.roofH || b.eave || shape === 'vault' ? top - roofH : top);
+  if (openVault) wallTop = min;
+  else if (!b.roofOnly && wallTop < min + 1) wallTop = Math.min(Math.max(top, min + 1), min + 1);
 
   const wallH = wallTop - min;
   const flatRoof = shape === 'flat' || shape === 'skillion';
@@ -490,7 +553,7 @@ function addBuilding(b, B) {
       parapet = true;
       ridgeY = capY;
       if (!look.wall) addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
-    } else if (tall && !flatRoof && !/dome|onion|round/.test(shape) && look.cornice !== false) {
+    } else if (tall && !flatRoof && !/dome|onion|round|vault/.test(shape) && look.cornice !== false) {
       const ch = look.cornice?.h ?? 0.45;
       band(plain, [outer], wallTop - ch, ch, look.cornice?.out ?? 0.18, trim); // cornice under the eaves
     }
@@ -504,6 +567,15 @@ function addBuilding(b, B) {
   } else if (flatRoof) {
     // Roof-only parts with a flat roof would just duplicate the outline's roof.
     if (!parapet && !b.roofOnly) roofs.flat.cap(rings, wallTop, roofC);
+  } else if (shape === 'vault') {
+    ridgeY = addVault({ roof: roofs.metal, plain, glass: B.panes }, outer, wallTop, look.vault || {}, roofC, trim).crown;
+  } else if (shape === 'gabled') {
+    const wallB = specs[style].recipe || BRICK_STYLES.has(style) ? B.masonry(style) : plain;
+    const [su, sv] = spec.recipe ? [1 / (spec.bay * recipeBays(spec.recipe)), 1 / recipeHeight(spec.recipe)] : [1 / (spec.bay * BAYS), 1 / (spec.floor * FLOORS)];
+    ridgeY = addGable({ roof: pitchedB, plain }, roofRing, wallTop, roofH, roofC, trim, (p, q, t, n) => {
+      const w = Math.hypot(q[0] - p[0], q[2] - p[2]);
+      wallB.tri(p, q, t, tint, n, [0, 0], [w * su, 0], [(w / 2) * su, roofH * sv]);
+    });
   } else if (/dome|onion|round/.test(shape)) {
     addDome(plain, outer, cx, cz, wallTop, roofH, roofC, shape === 'onion', look.dome);
     ridgeY = wallTop + roofH;
@@ -544,6 +616,7 @@ function addBuilding(b, B) {
 
   const ctx = {
     plain,
+    panes: B.panes,
     roofs: pitchedB === roofs.pitched ? roofs : { ...roofs, pitched: pitchedB },
     circles: B.circles,
     masonry: B.masonry,

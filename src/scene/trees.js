@@ -198,11 +198,8 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
 
   const uniforms = { uTime: { value: 0 }, uBare: { value: 0 } };
   const barkMat = new THREE.MeshLambertMaterial({ map: makeBarkTexture(), vertexColors: true });
-  const woodMesh = wood.mesh(barkMat, { name: 'tree-wood' });
-  if (woodMesh) {
-    woodMesh.frustumCulled = false;
-    group.add(woodMesh);
-  }
+  const woodTiles = wood.tiles(barkMat, { name: 'tree-wood' });
+  if (woodTiles) group.add(woodTiles);
   let triangles = wood.triangles;
   const leafMats = {};
   const cardMeshes = [];

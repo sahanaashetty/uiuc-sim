@@ -2,6 +2,9 @@
 // Pure JS with no browser or three.js dependencies, so the bake script (Node)
 // and live search (browser) share exactly the same pipeline.
 
+import { hashString } from './hash.js';
+import { BIKE_LANE_W, bikeLanes, fillWall, furnishStreet, trimCrossings } from './streets.js';
+
 export const LEVEL_HEIGHT = 3.5; // meters per building level
 export const DEFAULT_LEVELS = 3; // used when OSM has neither height nor levels
 const EARTH_R = 6378137;
@@ -22,12 +25,25 @@ export function bboxOfRect(lat, lon, [x0, z0, x1, z1]) {
   return [s, w, n, e];
 }
 
+/** Local rectangle [minX, minZ, maxX, maxZ] of a bbox [south, west, north, east] around a center. */
+export function rectOfBbox(lat, lon, [s, w, n, e]) {
+  const { toLocal } = makeProjection(lat, lon);
+  const [x0, z0] = toLocal(n, w);
+  const [x1, z1] = toLocal(s, e);
+  return [x0, z0, x1, z1];
+}
+
+/** The part of a place file that says which area it covers. */
+export const placeOptions = ({ center, size = 1000, extend = [], bbox = null }) => ({ center, size, extend, bbox });
+
 /**
- * The bboxes an area is fetched from: the square `size` meters wide around the center, plus any
- * `extend` rectangles [minX, minZ, maxX, maxZ] (local meters), e.g. a strip along one street.
+ * The bboxes [south, west, north, east] an area is fetched from: its explicit `bbox`, or the square
+ * `size` meters wide around the center; plus any `extend` rectangles [minX, minZ, maxX, maxZ] (local
+ * meters), e.g. a strip along one street. The projection's origin is always the center, so a new
+ * bbox doesn't move anything placed in local meters.
  */
-export function areaBboxes(center, size = 1000, extend = []) {
-  return [bboxAround(center.lat, center.lon, size), ...extend.map((r) => bboxOfRect(center.lat, center.lon, r))];
+export function areaBboxes({ center, size = 1000, extend = [], bbox = null }) {
+  return [bbox || bboxAround(center.lat, center.lon, size), ...extend.map((r) => bboxOfRect(center.lat, center.lon, r))];
 }
 
 /** The Overpass QL query for everything the scene draws inside a bbox, or inside any of a list of them. */
@@ -70,20 +86,22 @@ function overpassStatements([s, w, n, e]) {
 }
 
 /**
- * Rectangles [minX, minZ, maxX, maxZ] (local meters) whose features an area keeps: the fetched square
- * with a margin of a quarter of `size`, and each extension with a margin of a tenth, for the roads and
- * parks that run on out of what was fetched.
+ * Rectangles [minX, minZ, maxX, maxZ] (local meters) whose features an area keeps: what was fetched
+ * (the bbox, or the square) with a margin of a quarter of `size`, and each extension with a margin of a
+ * tenth, for the roads and parks that run on out of what was fetched.
  */
-export function areaWindows(size = 1000, extend = []) {
-  const h = size * 0.75, m = size / 10; // extensions keep what straddles their edge, within 10% of size
-  return [[-h, -h, h, h], ...extend.map(([x0, z0, x1, z1]) => [x0 - m, z0 - m, x1 + m, z1 + m])];
+export function areaWindows({ center, size = 1000, extend = [], bbox = null }) {
+  const h = size / 2, q = size / 4, m = size / 10;
+  const main = bbox ? rectOfBbox(center.lat, center.lon, bbox) : [-h, -h, h, h];
+  const grow = ([x0, z0, x1, z1], by) => [x0 - by, z0 - by, x1 + by, z1 + by];
+  return [grow(main, q), ...extend.map((r) => grow(r, m))];
 }
 
 const windowBounds = (ws) => ws.reduce((a, w) => [Math.min(a[0], w[0]), Math.min(a[1], w[1]), Math.max(a[2], w[2]), Math.max(a[3], w[3])]);
 
 /** An area's extent [minX, minZ, maxX, maxZ]: its bounds, or the square of its size (older baked areas). */
 export function areaBounds(area) {
-  return area.bounds || windowBounds(areaWindows(area.size, area.extend || []));
+  return area.bounds || windowBounds(areaWindows(area));
 }
 
 /** Equirectangular projection around a center: x = east, z = south (three.js convention). */
@@ -119,12 +137,15 @@ const LEVELS_BY_TYPE = {
   school: 3, hospital: 5, public: 3, civic: 3, government: 3, church: 3, chapel: 2, parking: 3,
 };
 
+const canopyTag = (t) => t.building === 'roof' || t.building === 'carport' || t['building:part'] === 'roof';
+
 /**
- * Building height chain from the PRD: height tag, then levels (+ roof levels),
- * then a default (3 levels, or a typical count for the building type).
- * `override` (preloaded places only) wins over everything.
+ * Building height chain: height tag, then a LiDAR measurement (scripts/heights.mjs, preloaded places
+ * only), then levels (+ roof levels), then a default (3 levels, or a typical count for the building
+ * type). `override` (preloaded places only) wins over everything. A measurement that no building with
+ * the mapped floor count could have is left out: the building was replaced after the survey.
  */
-export function buildingHeights(tags, override) {
+export function buildingHeights(tags, override, measured = null) {
   const o = override || {};
   const type = tags.building && tags.building !== 'yes' ? tags.building : tags['building:part'];
   let h = parseLength(o.height ?? tags.height);
@@ -132,7 +153,13 @@ export function buildingHeights(tags, override) {
   const levels = parseFloat(o.levels ?? tags['building:levels']);
   const roofLevels = parseFloat(tags['roof:levels']) || 0;
   if (!(h > 0)) {
-    if (levels > 0) {
+    const perLevel = measured && levels > 0 ? (measured.tiers ? measured.top : measured.h) / (levels + roofLevels) : NaN;
+    // A mapped floor count also wins where a tenth of the footprint was bare ground (part of it is newer).
+    const partial = measured?.eave < 1 && levels > 0;
+    if (measured && !(o.levels > 0) && !partial && !(perLevel < 2.4 || perLevel > 6.5)) {
+      h = measured.h;
+      source = 'lidar';
+    } else if (levels > 0) {
       h = (levels + roofLevels) * LEVEL_HEIGHT;
       source = 'levels';
     } else {
@@ -144,7 +171,7 @@ export function buildingHeights(tags, override) {
   const minLevel = parseFloat(tags['building:min_level']) || 0;
   if (!(min >= 0)) min = minLevel > 0 ? minLevel * LEVEL_HEIGHT : 0;
   // A "roof" building is a canopy: a thin slab you can walk under.
-  const canopy = tags.building === 'roof' || tags.building === 'carport' || tags['building:part'] === 'roof';
+  const canopy = canopyTag(tags);
   if (canopy && min === 0) min = Math.max(0, h - 1);
   if (min >= h) min = Math.max(0, h - 1);
   // Floors of windows on the walls (above min_level, excluding roof levels).
@@ -155,13 +182,13 @@ export function buildingHeights(tags, override) {
 // Per-building appearance a place file can set (researched from photos):
 // wall (facade style), tint, trim, plinth, plinthColor, base {h, wall, tint},
 // belts [heights], quoins, eave {overhang, h, color}, cornice, floors, wallTop,
-// roof (shape), roofH, run, roofColor, dormers {spacing, w, h, color, style},
+// roof (shape; 'vault' takes vault {rise, ribs, endWalls, endWindow, ...}, see src/scene/vault.js), roofH, run, roofColor, dormers {spacing, w, h, color, style},
 // chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...],
 // sides {N|E|S|W: wall style, or a facade recipe, for walls facing that way}, roofMaterial ('metal'
 // for standing seam), parapet (false: flat roof flush with the wall top, for stacked parts), and
 // facade: a recipe for the walls floor by floor (window spacing, masonry, each floor's windows; see
 // textures.js), drawn as the building's own texture.
-const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'features', 'sides', 'roofMaterial', 'parapet', 'facade'];
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'vault', 'features', 'sides', 'roofMaterial', 'parapet', 'facade'];
 
 /** The look for one building: place-wide defaults for its type, then its own override. */
 function lookFor(override, typeDefault, tags) {
@@ -458,24 +485,27 @@ const WATERWAYS = new Set(['stream', 'river', 'canal', 'ditch', 'drain']);
 
 // ---------- main pipeline ----------
 
-export const PROP_KINDS = ['bench', 'table', 'bin', 'bike', 'lamp', 'bus', 'signal', 'hydrant', 'bollard', 'postbox', 'flag', 'fountain', 'vending'];
+export const PROP_KINDS = ['bench', 'table', 'bin', 'bike', 'lamp', 'bus', 'signal', 'hydrant', 'bollard', 'postbox', 'flag', 'fountain', 'vending', 'lounger', 'meter', 'planter', 'news', 'banner', 'grate'];
 // Props that turn to face the nearest path or road, and which lines count.
 const FACE_PATH = new Set(['bench', 'table', 'bin', 'bike', 'fountain', 'vending', 'postbox']);
 const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
 
 /**
  * @param {object} raw     Overpass JSON ({ elements: [...] }) fetched with `out geom`
- * @param {object} opts    { center: {lat, lon}, name, size, extend: [[minX, minZ, maxX, maxZ], …],
+ * @param {object} opts    { center: {lat, lon}, name, size, bbox: [s, w, n, e], extend: [[minX, minZ, maxX, maxZ], …],
+ *                          extra: { areas: [{kind, outer, surface}], barriers: [{kind, h, pts}], props: [[x, z, kind, yaw°, extra]] }
+ *                          in local meters, for what OSM doesn't map (a pool deck),
+ *                          heights: { [osm id]: {h, eave, top} } (scripts/heights.mjs),
  *                          overrides: { [osm id or name]: {levels|height|min|material|skip, ...look} },
  *                          defaults: { [building type]: look } }  (looks: see LOOK_KEYS)
  * @returns {object} area  compact projected data, see README "Area data format"
  */
 export function processOverpass(raw, opts) {
-  const { center, name = 'Unnamed place', size = 1000, extend = [], overrides = {}, defaults = {} } = opts;
+  const { center, name = 'Unnamed place', size = 1000, extend = [], bbox = null, overrides = {}, defaults = {}, heights = {}, extra = {}, streets = [] } = opts;
   const proj = makeProjection(center.lat, center.lon);
   const toPts = (geom) => (geom || []).filter(Boolean).map((g) => proj.toLocal(g.lat, g.lon));
   // Keep features that reach into the fetched square, or an extension, or a margin around them.
-  const windows = areaWindows(size, extend);
+  const windows = areaWindows({ center, size, extend, bbox });
   const nearPt = ([x, z]) => windows.some(([a, b, c, d]) => x > a && x < c && z > b && z < d);
   const near = (ring) => ring.some(nearPt);
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -489,11 +519,12 @@ export function processOverpass(raw, opts) {
   const rawProps = [];
   const entrances = [];
   const crossingNodes = [];
+  const lineNames = new Map(); // street names, for the place file's `streets`
   const waterways = [];
   const bridges = [];
   const rawShops = [];
   const signs = [];
-  const stats = { buildings: 0, named: 0, heightFrom: { height: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
+  const stats = { buildings: 0, named: 0, heightFrom: { height: 0, lidar: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
   /** Yields {outer, holes} polygons for a closed way or a multipolygon relation. */
   function polygonsOf(el) {
@@ -540,7 +571,11 @@ export function processOverpass(raw, opts) {
     // "building:levels=0" plus underground levels and no height: the part is entirely below ground.
     const below = parseFloat(tags['building:levels']) === 0 && parseFloat(tags['building:levels:underground']) > 0;
     if (below && !tags.height && !tags.min_height && !(override && (override.height || override.levels))) return;
-    const { h, min, canopy, source, floors } = buildingHeights(tags, override);
+    const { h: h0, min, canopy, source, floors } = buildingHeights(tags, override, canopyTag(tags) ? null : heights[`${el.type}/${el.id}`]);
+    // A low base with taller blocks on it (heights.tiers): the outline drops to the base, the blocks become parts.
+    const measured = heights[`${el.type}/${el.id}`];
+    const tiers = !isPart && !override?.height && !override?.parts && (source === 'lidar' || source === 'height') ? measured?.tiers : null;
+    const h = tiers ? measured.base : h0;
     let added = null;
     for (const poly of polygonsOf(el)) {
       if (!near(poly.outer)) continue;
@@ -564,8 +599,16 @@ export function processOverpass(raw, opts) {
       if (tags['roof:material']) b.roofMat = tags['roof:material'];
       const roofH = parseLength(tags['roof:height']) || (parseFloat(tags['roof:levels']) > 0 ? parseFloat(tags['roof:levels']) * LEVEL_HEIGHT : NaN);
       if (roofH > 0) b.roofH = r1(roofH);
-      if (floors) b.floors = floors;
-      if (source === 'height') b.hTag = 1; // the height tag includes the roof
+      if (floors && !tiers) b.floors = floors;
+      if (source === 'height' && !tiers) b.hTag = 1; // the height tag includes the roof
+      if (source === 'default' && !(override && (override.levels || override.height || override.parts))) b.hFrom = 'default'; // a guess: scripts/visibility.mjs lists these
+      const m = source === 'lidar' && heights[b.id];
+      if (m?.pitch && !b.roof && !canopy) {
+        // Measured as pitched: walls up to the eave, and a ridge at the measured top.
+        b.roof = 'hipped';
+        b.eave = m.eave;
+        b.h = Math.max(b.h, m.top);
+      }
       const look = lookFor(override, isPart ? null : defaults[tags.building] || null, tags);
       if (look) b.look = look;
       if (isPart) {
@@ -579,6 +622,15 @@ export function processOverpass(raw, opts) {
       stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
     }
     if (added && override && override.parts) addOverrideParts(override.parts, added);
+    if (added && tiers) {
+      const { features, chimneys, dormers, base, ...look } = added.look || {}; // those belong to the base
+      tiers.forEach((t, i) => {
+        const p = { id: `${added.id}#t${i + 1}`, seed: added.id, h: t.h, min: Math.max(0, r1(measured.base - 0.3)), outer: t.outer };
+        for (const k of ['use', 'mat', 'col']) if (added[k] != null) p[k] = added[k];
+        if (Object.keys(look).length) p.look = look;
+        parts.push(p);
+      });
+    }
     if (added && !isPart) {
       // A named shop, café or bar mapped on the building itself gets a storefront too, on its street
       // side; `shop: false` in the place file leaves the frontage to the building's own `signs`.
@@ -712,20 +764,46 @@ export function processOverpass(raw, opts) {
         if (tags.oneway === 'yes' || tags.oneway === '1' || tags.junction === 'roundabout') line.oneway = 1;
         const lanes = parseInt(tags.lanes, 10);
         if (lanes > 0) line.lanes = lanes;
+        const bike = line.kind === 'road' ? bikeLanes(tags) : [0, 0];
+        if (bike[0] || bike[1]) {
+          line.bike = bike;
+          // `lanes` counts car lanes only; the bike lanes are beside them.
+          line.w = r1(line.w + BIKE_LANE_W * bike.filter((b) => b === 1).length);
+        }
       }
       if (tags.surface) line.surface = tags.surface;
       if (tags.bridge && tags.bridge !== 'no') line.bridge = 1;
       lines.push(line);
+      if (tags.name) lineNames.set(line, tags.name);
     }
   }
+
+  for (const a of extra.areas || []) areas.push({ kind: a.kind, outer: flat(a.outer), ...(a.surface ? { surface: a.surface } : {}) });
+  for (const b of extra.barriers || []) barriers.push({ kind: b.kind, h: b.h ?? BARRIER_HEIGHT[b.kind] ?? 1.2, pts: flat(b.pts) });
 
   linkParts(buildings, parts);
   const doors = placeDoors(entrances, buildings, r1);
   addNodeCrossings(crossingNodes, lines, r1);
+  trimCrossings(lines, r1);
+  const furnished = streets.map((st) => ({ ...st, runs: lines.filter((l) => l.kind === 'road' && (st.names || [st.name]).includes(lineNames.get(l))) }));
+  for (const st of furnished) {
+    if (!st.shelters) continue;
+    const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];
+    for (const p of rawProps) if (p.kind === 'bus' && p.x > x0 && p.z > z0 && p.x < x1 && p.z < z1 && nearestLine(p.x, p.z, st.runs, () => true, 14)) p.shelter = true;
+  }
   const props = orientProps(mergeShelters(rawProps), lines, r1);
+  for (const [x, z, kind, yaw = 0, ex = 0] of extra.props || []) props.push([r1(x), r1(z), PROP_KINDS.indexOf(kind), Math.round(yaw * (Math.PI / 180) * 100) / 100, ex]);
   dropTreesInBuildings(trees, buildings);
   const openBarriers = cutBarrierGaps(barriers, lines, r1);
-  const shops = placeShops(rawShops, buildings, lines, r1);
+  const shops = placeShops(rawShops, buildings, lines, r1, furnished);
+  const rings = buildings.filter((b) => !b.canopy && (b.min || 0) < 1).map((b) => ringWithBox(b.outer));
+  const inBuilding = (x, z) => rings.some(({ ring, box }) => x > box[0] && z > box[1] && x < box[2] && z < box[3] && pointInRing(x, z, ring));
+  // Street trees are kept narrow by the walls and wires around them.
+  const treeAt = (x, z) => {
+    const t = treeFromTags({ genus: ['Gleditsia', 'Acer', 'Zelkova'][hashString(`${x},${z}`) % 3] }, Math.round(x * 31 + z * 17));
+    return [x, z, t.form, r1(Math.min(t.h, 8.5)), r1(Math.min(t.r, 2.8)), t.tint];
+  };
+  stats.street = furnished.map((st) => ({ name: st.name, added: furnishStreet(st, st.runs, { lines, props, trees, inBuilding, kindIndex: (k) => PROP_KINDS.indexOf(k), treeAt, r1 }) }));
 
   // Draw big areas first so small ones (flowerbeds inside a park) sit on top.
   areas.sort((a, b) => Math.abs(polyAreaFlat(b.outer)) - Math.abs(polyAreaFlat(a.outer)));
@@ -739,6 +817,7 @@ export function processOverpass(raw, opts) {
     name,
     center,
     size,
+    ...(bbox ? { bbox } : {}),
     ...(extend.length ? { extend } : {}),
     bounds: windowBounds(windows),
     attribution: '© OpenStreetMap contributors',
@@ -890,11 +969,10 @@ function placeDoors(entrances, buildings, r1) {
  * Storefronts on the same wall are spread out so they don't overlap.
  * Returns [x, z, nx, nz, width, name, kind] with (x, z) on the wall line.
  */
-function placeShops(shops, buildings, lines, r1) {
+function placeShops(shops, buildings, lines, r1, streets = []) {
   const isStreet = (l) => l.kind === 'road' || l.kind === 'service' || (l.kind === 'path' && l.w >= 3.5);
   const solid = buildings.filter((b) => !b.canopy && (b.min || 0) < 0.5);
-  const placed = new Map(); // wall key -> [[u0, u1]]
-  const out = [];
+  const walls = new Map(); // wall key -> { ax, az, ex, ez, len, nx, nz, b, fronts: [{ u, w, name, kind }] }
   for (const s of shops) {
     // A storefront for the building itself goes on its outline where it comes closest to a street.
     const [sx, sz] = s.own ? ownAnchor(s.own, lines, isStreet) || [NaN, NaN] : [s.x, s.z];
@@ -920,13 +998,14 @@ function placeShops(shops, buildings, lines, r1) {
         const d = Math.hypot(sx - (ax + t * ex), sz - (az + t * ez));
         if (d > 25) continue;
         const score = d - facing * 4;
-        if (!best || score < best.score) best = { score, key: `${b.id}:${i}`, ax, az, ex, ez, len, nx, nz, u: t * len };
+        if (!best || score < best.score) best = { score, key: `${b.id}:${i}`, b, ax, az, ex, ez, len, nx, nz, u: t * len };
       }
     }
     if (!best) continue;
     const w = Math.min(6, best.len - 1);
     if (w < 2.5) continue;
-    const taken = placed.get(best.key) || [];
+    const wall = walls.get(best.key) || { ...best, fronts: [] };
+    const taken = wall.fronts.map((f) => [f.u - f.w / 2, f.u + f.w / 2]);
     let u = Math.max(w / 2 + 0.4, Math.min(best.len - w / 2 - 0.4, best.u));
     const free = (c) => c - w / 2 >= 0.3 && c + w / 2 <= best.len - 0.3 && taken.every(([a, b]) => c + w / 2 <= a - 0.3 || c - w / 2 >= b + 0.3);
     if (!free(u)) {
@@ -936,12 +1015,53 @@ function placeShops(shops, buildings, lines, r1) {
       u = tries.find(free);
       if (u == null) continue;
     }
-    taken.push([u - w / 2, u + w / 2]);
-    placed.set(best.key, taken);
-    const k = u / best.len;
-    out.push([r1(best.ax + best.ex * k), r1(best.az + best.ez * k), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, r1(w), s.name, s.kind]);
+    wall.fronts.push({ u, w, name: s.name, kind: s.kind });
+    walls.set(best.key, wall);
+  }
+
+  // On a furnished street every ground-floor wall along the sidewalk is shopfront, named or not.
+  const onStreet = (w) => {
+    const mx = w.ax + w.ex / 2, mz = w.az + w.ez / 2;
+    return streets.some((st) => {
+      if (!st.fronts) return false;
+      const [x0, z0, x1, z1] = st.fronts;
+      if (mx < x0 || mz < z0 || mx > x1 || mz > z1) return false;
+      const hit = nearestLine(mx, mz, st.runs, () => true, 17);
+      return hit && ((hit.x - mx) * w.nx + (hit.z - mz) * w.nz) / (hit.d || 1) > 0.85;
+    });
+  };
+  if (streets.length)
+    for (const b of solid) {
+      if (HOUSES.has(b.use)) continue;
+      const f = b.outer, n = f.length / 2, sign = Math.sign(polyAreaFlat(f));
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, key = `${b.id}:${i}`;
+        const ax = f[i * 2], az = f[i * 2 + 1], ex = f[j * 2] - ax, ez = f[j * 2 + 1] - az;
+        const len = Math.hypot(ex, ez);
+        if (len < 4 || walls.has(key)) continue;
+        const w = { key, b, ax, az, ex, ez, len, nx: (sign * ez) / len, nz: (sign * -ex) / len, fronts: [] };
+        if (onStreet(w)) walls.set(key, w);
+      }
+    }
+
+  const out = [];
+  for (const wall of walls.values()) {
+    const { ax, az, ex, ez, len, nx, nz, b } = wall;
+    const top = r1(b.eave || b.h);
+    for (const f of fillWall(wall, onStreet(wall))) {
+      const k = f.u / len;
+      out.push([r1(ax + ex * k), r1(az + ez * k), Math.round(nx * 100) / 100, Math.round(nz * 100) / 100, r1(f.w), f.name, f.kind, top]);
+    }
   }
   return out;
+}
+
+const HOUSES = new Set(['house', 'detached', 'residential', 'church', 'garage', 'garages']);
+
+function ringWithBox(f) {
+  const ring = pairs(f);
+  const xs = ring.map((p) => p[0]), zs = ring.map((p) => p[1]);
+  return { ring, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] };
 }
 
 /** The point of building b's outline (on a wall of 4 m or more) nearest the street closest to it, or null. */

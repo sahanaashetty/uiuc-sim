@@ -326,6 +326,8 @@ export class Environment {
     this.sun.color.set(L.sun);
     this.sun.intensity = L.sunI * (1 - 0.8 * k);
     this.sun.shadow.intensity = L.shadow * (1 - 0.85 * k);
+    styleUniforms.uSkyZenith.value.copy(u.uZenith.value);
+    styleUniforms.uSunDirW.value.copy(this.sunDir);
     styleUniforms.uSunRef.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
 
     // Baked ground shadows: given, or what a cast shadow leaves of the light on flat ground

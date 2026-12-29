@@ -6,6 +6,7 @@
 // overlapping flat layers never flicker.
 
 import * as THREE from 'three';
+import { outsideCircles, roadJunctions } from '../osm/streets.js';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms, tintFor } from './styles.js';
 import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
@@ -206,16 +207,18 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   const yellow = C('#e0b43c');
   const white = C('#eeeeea');
 
+  const junctions = roadJunctions(area.lines); // lane paint stops short of them
   for (const l of area.lines) {
     const pts = toPairs(l.pts);
     if (l.kind === 'crossing') {
       paintCrossing(layers.paint[0], pts, l.style, white);
+      if (l.ramps) curbRamps(layers.paint[0], l.ramps, colors.path, C('#8d4336'));
       continue;
     }
     if (l.kind === 'road' || l.kind === 'service') {
       if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
       strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
-      if (l.kind === 'road') laneLines(layers.paint[0], pts, l, yellow, white);
+      if (l.kind === 'road') for (const run of outsideCircles(pts, junctions)) laneLines(layers.paint[0], run, l, yellow, white);
       continue;
     }
     const surf = l.surface || '';
@@ -227,11 +230,14 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     }
   }
 
+  let jointTiles = [];
   for (const [name, [gb, mat, order]] of Object.entries(layers)) {
-    const mesh = gb.mesh(mat, { castShadow: false, receiveShadow: true, name: `ground-${name}` });
+    const opts = { castShadow: false, receiveShadow: true, name: `ground-${name}` };
+    const mesh = name === 'joints' || name === 'concrete' ? gb.tiles(mat, opts) : gb.mesh(mat, opts); // the light layers stay whole
     if (!mesh) continue;
-    mesh.renderOrder = order;
+    mesh.traverse((m) => (m.renderOrder = order));
     group.add(mesh);
+    if (name === 'joints') jointTiles = mesh.children;
   }
   // Palette tints for the road and path layers, from their realistic colours.
   const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
@@ -269,6 +275,13 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     lawnMask() {
       lawnCanvas ||= paintLawn(area, G, mask, openings);
       return lawnCanvas;
+    },
+    /** Sidewalk joints are hairlines: skip the tiles too far away to show them. */
+    update(camera) {
+      for (const m of jointTiles) {
+        const s = m.geometry.boundingSphere;
+        m.visible = camera.position.distanceTo(s.center) - s.radius < 220;
+      }
     },
     /** Where real-time shadows are drawn, so baked ones fade out there. */
     setLiveShadow(x, z, r) {
@@ -351,7 +364,69 @@ function crossLines(gb, pts, w, every, color) {
   }
 }
 
+/** Curb ramps where crosswalks meet the sidewalk: a sloped slab with a brick-red tactile plate. */
+function curbRamps(gb, ramps, slab, plate) {
+  for (let i = 0; i + 3 < ramps.length; i += 4) {
+    const [x, z, ux, uz] = ramps.slice(i, i + 4);
+    const nx = -uz, nz = ux;
+    const quad = (s0, s1, w0, w1, c) =>
+      gb.quad([x + ux * s0 + nx * w0, 0, z + uz * s0 + nz * w0], [x + ux * s0 - nx * w0, 0, z + uz * s0 - nz * w0], [x + ux * s1 - nx * w1, 0, z + uz * s1 - nz * w1], [x + ux * s1 + nx * w1, 0, z + uz * s1 + nz * w1], c, UP);
+    quad(-0.12, 1.5, 1.5, 0.95, slab); // flared out to the gutter
+    quad(0.08, 0.7, 0.85, 0.85, plate);
+  }
+}
+
+/** A bicycle painted on the road at (x, z), upright to a rider heading along u. `sharrow` adds the chevrons. */
+function bikeSymbol(gb, x, z, ux, uz, white, sharrow) {
+  const nx = -uz, nz = ux; // to the rider's right
+  const P = (r, f) => [x + nx * r + ux * f, 0, z + nz * r + uz * f];
+  const bar = (r0, f0, r1, f1, w = 0.09) => {
+    const len = Math.hypot(r1 - r0, f1 - f0) || 1;
+    const pr = (-(f1 - f0) / len) * (w / 2), pf = ((r1 - r0) / len) * (w / 2);
+    gb.quad(P(r0 + pr, f0 + pf), P(r1 + pr, f1 + pf), P(r1 - pr, f1 - pf), P(r0 - pr, f0 - pf), white, UP);
+  };
+  for (const c of [-0.34, 0.34])
+    for (let k = 0; k < 10; k++) {
+      const a = (k / 10) * Math.PI * 2, b = ((k + 1) / 10) * Math.PI * 2;
+      bar(c + Math.cos(a) * 0.24, Math.sin(a) * 0.42, c + Math.cos(b) * 0.24, Math.sin(b) * 0.42, 0.07);
+    }
+  // Frame, seat and handlebars (stretched along the road, as painted symbols are).
+  for (const seg of [[-0.34, 0, -0.14, 0.75], [-0.14, 0.75, 0.24, 0.75], [0.24, 0.75, 0.0, 0.05], [0, 0.05, -0.14, 0.75], [-0.34, 0, 0, 0.05], [0.34, 0, 0.22, 1.0], [0.22, 1.0, 0.36, 1.05], [-0.24, 0.92, -0.04, 0.92]]) bar(...seg);
+  const tips = sharrow ? [1.75, 2.25] : [2.6];
+  for (const f of tips) {
+    bar(-0.42, f - 0.55, 0.02, f, 0.14);
+    bar(0.42, f - 0.55, -0.02, f, 0.14);
+  }
+  if (!sharrow) bar(0, 1.55, 0, 2.55, 0.12);
+}
+
+/** Bike lanes: a solid line between them and the cars, with a symbol and arrow every 45 m. */
+function bikeMarks(gb, pts, l, white) {
+  const line = l.w / 2 - 1.6;
+  [-1, 1].forEach((side, k) => {
+    const kind = l.bike[k];
+    if (!kind) return;
+    // Right of the way's direction is +offset; the left lane is ridden the other way (unless one-way).
+    if (kind === 1) offsetLine(gb, pts, side * line, 0.14, white);
+    const at = side * (kind === 1 ? l.w / 2 - 0.8 : l.w / 4 + 0.2);
+    const back = side < 0 && !l.oneway;
+    let s = 0, next = 9;
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 1e-3) continue;
+      const ux = (bx - ax) / len, uz = (bz - az) / len;
+      for (; next < s + len; next += 45) {
+        const t = next - s;
+        bikeSymbol(gb, ax + ux * t - uz * at, az + uz * t + ux * at, back ? -ux : ux, back ? -uz : uz, white, kind === 2);
+      }
+      s += len;
+    }
+  });
+}
+
 function laneLines(gb, pts, l, yellow, white) {
+  if (l.bike) bikeMarks(gb, pts, l, white);
   const major = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'].includes(l.cls);
   if (!l.oneway && (major || l.w >= 8)) {
     offsetLine(gb, pts, 0.11, 0.1, yellow);

@@ -268,7 +268,7 @@ test('engineering additions: override parts, underground parts, waterways, bridg
   assert.equal(kind, 'food');
   assert.ok(Math.abs(z - 20) < 0.2 && Math.abs(x) < 3, 'on the wall facing the street');
   assert.ok(nz > 0.9, 'faces the street');
-  assert.ok(w >= 2.5 && w <= 6);
+  assert.ok(w >= 2.5 && w <= 9); // fronts grow toward 5.5 to 9 m where the wall is free
 });
 
 test('shop kinds', () => {
@@ -284,7 +284,7 @@ test('extended areas: fetch windows, kept features, bounds and the ground frame'
   const center = { lat: 40, lon: -88 };
   const proj = makeProjection(center.lat, center.lon);
   const extend = [[-1000, -100, -500, 100]]; // a strip west of the square, e.g. along one street
-  const [sq, strip] = areaBboxes(center, 1000, extend);
+  const [sq, strip] = areaBboxes({ center, size: 1000, extend });
   assert.deepEqual(sq, bboxAround(40, -88, 1000));
   const [s, w, n, e] = strip;
   const [nLat, wLon] = proj.toLatLon(-1000, -100);
@@ -300,7 +300,7 @@ test('extended areas: fetch windows, kept features, bounds and the ground frame'
   assert.equal(count(one), 1);
   assert.equal(count(both), 2, 'every statement runs once per bbox');
 
-  assert.deepEqual(areaWindows(1000, extend), [[-750, -750, 750, 750], [-1100, -200, -400, 200]]);
+  assert.deepEqual(areaWindows({ center, size: 1000, extend }), [[-750, -750, 750, 750], [-1100, -200, -400, 200]]);
   const pt = (x, z) => {
     const [lat, lon] = proj.toLatLon(x, z);
     return { lat, lon };

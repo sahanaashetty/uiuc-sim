@@ -110,6 +110,20 @@ function windowRect(spec, x, y, cw, ch, w, h, sill) {
   return [left, bottom - pxH, pxW, pxH];
 }
 
+/**
+ * Marks glass in a facade map: half-transparent pixels, which the opaque wall material draws as solid
+ * and its shader reads as "this is glass" (buildings.js reflects the sky there). Frames and bars drawn
+ * on top afterwards are solid again. Realistic only: the painted looks have no reflections.
+ */
+function markGlass(g, x, y, w, h) {
+  if (clean) return;
+  g.save();
+  g.globalCompositeOperation = 'destination-out';
+  g.fillStyle = 'rgba(0,0,0,.5)';
+  g.fillRect(x, y, w, h);
+  g.restore();
+}
+
 function glass(g, x, y, w, h, r) {
   if (clean) {
     // Bright sky-blue glass with a painted highlight streak.
@@ -146,6 +160,7 @@ function glass(g, x, y, w, h, r) {
     g.fillStyle = r() < 0.5 ? 'rgba(226,214,190,.85)' : 'rgba(190,196,198,.8)';
     g.fillRect(x, y, w, h * (0.15 + r() * 0.45));
   }
+  markGlass(g, x, y, w, h);
 }
 
 function brickWall(g, base, r) {
@@ -228,6 +243,7 @@ const DRAW = {
         grad.addColorStop(1, shade('#2e4352', k));
         g.fillStyle = grad;
         g.fillRect(x, wy, cw, wh);
+        markGlass(g, x, wy, cw, wh);
       }
       g.fillStyle = '#c9ced1';
       g.fillRect(x, y, 3, ch);
@@ -607,6 +623,7 @@ Object.assign(DRAW, {
           grad.addColorStop(1, shade('#182b48', k));
           g.fillStyle = grad;
           g.fillRect(x, top, sw, h);
+          markGlass(g, x, top, sw, h);
         }
         emissive(x, top + 0.8 * py, sw, h - 1.6 * py);
       }
@@ -631,6 +648,7 @@ Object.assign(DRAW, {
         grad.addColorStop(1, shade(zone[1], k));
         g.fillStyle = grad;
         g.fillRect(x, y, cw, ch);
+        markGlass(g, x, y, cw, ch);
       }
       emissive(x + 3, y + 0.6 * py, cw - 6, ch - 0.6 * py);
       g.fillStyle = '#1b1e21';
@@ -790,7 +808,8 @@ function masonryFill(g, kind, base, x, y, w, h, k, r, o = {}) {
     const course = 0.076 * k, len = 0.228 * k, hd = 0.114 * k, joint = Math.max(0.5, 0.011 * k);
     // Common brick: salvaged-looking buff, tan, orange and grey bricks in one wall.
     const mixes = kind === 'common' ? [shade(base, 1.08), mixHex(base, '#8d8a80', 0.45), mixHex(base, '#c46a35', 0.4), shade(base, 0.8), mixHex(base, '#efe2bd', 0.35)] : null;
-    g.fillStyle = shade(base, kind === 'common' ? 0.86 : 0.78);
+    // Pale mortar: it is a fifth of the wall, and what keeps brick from reading as flat red paint.
+    g.fillStyle = kind === 'common' ? shade(base, 0.86) : mixHex(base, '#cfc8ba', 0.42);
     g.fillRect(x, y, w, h);
     for (let row = 0, yy = bottom - course; yy > y - course; row++, yy -= course) {
       let xx = x - (row % 2 ? (kind === 'flemish' ? (len + hd) / 2 : len / 2) : 0) - r() * 0.02 * k;
@@ -1005,6 +1024,7 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
     sky.addColorStop(1, 'rgba(205,220,235,0)');
     g.fillStyle = sky;
     g.fillRect(x, y, w, h);
+    if (f.tint || R.tint) markGlass(g, x, y, w, h);
   }
   // Frame and panes.
   const [cols, rows] = f.panes || R.panes || [2, 2];

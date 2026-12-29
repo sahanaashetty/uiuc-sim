@@ -182,7 +182,35 @@ export class GeoBuilder {
     m.name = name;
     return m;
   }
+
+  /**
+   * The same mesh cut into square tiles of the map (triangles by their first corner), so three.js
+   * skips the tiles outside the view and outside the shadow map. For the big merged layers (trunks,
+   * trim, props), where drawing everything costs more than the extra draw calls.
+   */
+  tiles(material, { size = TILE, ...opts } = {}) {
+    if (!this.pos.length) return null;
+    const byTile = new Map();
+    for (let i = 0; i < this.pos.length; i += 9) {
+      const key = `${Math.floor(this.pos[i] / size)},${Math.floor(this.pos[i + 2] / size)}`;
+      let t = byTile.get(key);
+      if (!t) byTile.set(key, (t = new GeoBuilder()));
+      const v = i / 3;
+      for (let k = 0; k < 9; k++) {
+        t.pos.push(this.pos[i + k]);
+        t.nrm.push(this.nrm[i + k]);
+        t.col.push(this.col[i + k]);
+      }
+      for (let k = 0; k < 6; k++) t.uv.push(this.uv[v * 2 + k]);
+    }
+    const group = new THREE.Group();
+    group.name = opts.name || '';
+    for (const t of byTile.values()) group.add(t.mesh(material, opts));
+    return group;
+  }
 }
+
+export const TILE = 160; // m
 
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const norm3 = (a) => {
@@ -308,11 +336,4 @@ export function rng(seed) {
   };
 }
 
-export function hashString(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
+export { hashString } from '../osm/hash.js';

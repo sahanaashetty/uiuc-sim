@@ -38,7 +38,7 @@ npm run build      # static site in dist/
 | `F` fly/overview, then `Space`/`E` up and `C`/`Q` down | Fly button, then ▲ ▼ |
 | `1` `2` `3` render style (`V` cycles), `N` day, golden hour, night, `R` weather (Clear or Live), `/` search, `Esc` menu, `` ` `` FPS counter | Style buttons under the map, toolbar buttons |
 
-Walking is 3.5 m/s, running 25 m/s, and flying 35 m/s (300 m/s with `Shift`). A jump clears about 1.1 m, enough for benches and low walls. **Move speed** in the `Esc` menu scales all of them from 0.5× to 10× and is remembered.
+Walking is 3.5 m/s, running 25 m/s, and flying 35 m/s (300 m/s with `Shift`). A jump clears about 1.1 m, enough for benches and low walls. **Move speed** in the `Esc` menu scales all of them from 0.5× to 20× and is remembered.
 
 ### Weather
 
