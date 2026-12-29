@@ -353,3 +353,18 @@ test("distance to a ring's nearest edge, inside and out", () => {
   const sq = box(0, 0, 10, 10);
   assert.deepEqual([edgeDistance(5, 4, sq), edgeDistance(13, 14, sq), edgeDistance(5, -2, sq)], [4, 5, 2]);
 });
+
+test('upper blocks never hide the base they stand on, however much of it they cover', () => {
+  const proj = makeProjection(40, -88);
+  const at = ([x, z]) => { const [lat, lon] = proj.toLatLon(x, z); return { lat, lon }; };
+  const raw = { elements: [{ type: 'way', id: 1, tags: { building: 'apartments' }, geometry: [[0, 0], [40, 0], [40, 40], [0, 40], [0, 0]].map(at) }] };
+  const heights = { 'way/1': { h: 20, eave: 5, top: 20, n: 900, base: 6, tiers: [{ h: 20, outer: [1, 1, 39, 1, 39, 39, 1, 39] }] } };
+  const a = processOverpass(raw, { center: { lat: 40, lon: -88 }, size: 200, heights });
+  assert.equal(a.buildings[0].h, 6);
+  assert.ok(!a.buildings[0].hasParts, 'the base is still drawn');
+  assert.equal(a.parts.length, 1);
+  assert.ok(!('tier' in a.parts[0]));
+  const rive = area.buildings.find((b) => b.name === 'The Rive Champaign');
+  assert.equal(rive.h, 22.8);
+  assert.ok(!rive.hasParts && !area.parts.some((p) => p.seed === rive.id), 'The Rive is one block, from the ground up');
+});

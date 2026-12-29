@@ -648,7 +648,7 @@ export function processOverpass(raw, opts) {
     if (added && tiers) {
       const { features, chimneys, dormers, base, ...look } = added.look || {}; // those belong to the base
       tiers.forEach((t, i) => {
-        const p = { id: `${added.id}#t${i + 1}`, seed: added.id, h: t.h, min: Math.max(0, r1(measured.base - 0.3)), outer: t.outer };
+        const p = { id: `${added.id}#t${i + 1}`, seed: added.id, tier: 1, h: t.h, min: Math.max(0, r1(measured.base - 0.3)), outer: t.outer };
         for (const k of ['use', 'mat', 'col']) if (added[k] != null) p[k] = added[k];
         if (Object.keys(look).length) p.look = look;
         parts.push(p);
@@ -966,9 +966,11 @@ function linkParts(buildings, parts) {
         delete p.mat;
       }
       for (const k of ['use', 'mat', 'col']) if (p[k] == null && parent[k] != null) p[k] = parent[k];
-      coverage.set(parent, (coverage.get(parent) || 0) + Math.abs(polyAreaFlat(p.outer)));
+      // A measured upper block stands on its outline, so it never hides it, however much it covers.
+      if (!p.tier) coverage.set(parent, (coverage.get(parent) || 0) + Math.abs(polyAreaFlat(p.outer)));
       p.parent = parent;
     }
+    delete p.tier;
     keep.push(p);
   }
   for (const [b, covered] of coverage) if (covered >= 0.8 * Math.abs(polyAreaFlat(b.outer))) b.hasParts = 1;

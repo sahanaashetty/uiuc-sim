@@ -4381,7 +4381,8 @@
       ]
     },
     "The Rive Champaign": {
-      "note": "The Rive (212 E Green St, built 2016 as 212 East): charcoal brick shop floor, light grey lap siding above with full-height bays of green patchwork panels (listing photos on uhomes.com).",
+      "note": "The Rive (212 E Green St, built 2016 as 212 East): charcoal brick shop floor, light grey lap siding above with full-height bays of green patchwork panels (listing photos on uhomes.com); 6 levels, one block at full height round a courtyard, 22.8 m in the 2020 LiDAR.",
+      "height": 22.8,
       "facade": {
         "bay": 7.6,
         "wall": "siding",
