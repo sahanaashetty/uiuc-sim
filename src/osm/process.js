@@ -3,6 +3,7 @@
 // and live search (browser) share exactly the same pipeline.
 
 import { hashString } from './hash.js';
+import { bakePassage, inPassage, passageFrame, passageFromPath, passageWalls } from './passages.js';
 import { BIKE_LANE_W, bikeLanes, fillWall, furnishStreet, trimCrossings } from './streets.js';
 
 export const LEVEL_HEIGHT = 3.5; // meters per building level
@@ -184,11 +185,12 @@ export function buildingHeights(tags, override, measured = null) {
 // belts [heights], quoins, eave {overhang, h, color}, cornice, floors, wallTop,
 // roof (shape; 'vault' takes vault {rise, ribs, endWalls, endWindow, ...}, see src/scene/vault.js), roofH, run, roofColor, dormers {spacing, w, h, color, style},
 // chimneys {count|at, h, w, d}, dome {ribs, ring, lantern}, features [...],
-// sides {N|E|S|W: wall style, or a facade recipe, for walls facing that way}, roofMaterial ('metal'
+// sides {N|E|S|W: wall style, or a facade recipe, for walls facing that way}, courtyard (the same, for
+// the walls around a courtyard), roofMaterial ('metal'
 // for standing seam), parapet (false: flat roof flush with the wall top, for stacked parts), and
 // facade: a recipe for the walls floor by floor (window spacing, masonry, each floor's windows; see
 // textures.js), drawn as the building's own texture.
-const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'vault', 'features', 'sides', 'roofMaterial', 'parapet', 'facade'];
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'vault', 'features', 'sides', 'courtyard', 'roofMaterial', 'parapet', 'facade'];
 
 /** The look for one building: place-wide defaults for its type, then its own override. */
 function lookFor(override, typeDefault, tags) {
@@ -493,7 +495,7 @@ const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
 /**
  * @param {object} raw     Overpass JSON ({ elements: [...] }) fetched with `out geom`
  * @param {object} opts    { center: {lat, lon}, name, size, bbox: [s, w, n, e], extend: [[minX, minZ, maxX, maxZ], …],
- *                          extra: { areas: [{kind, outer, surface}], barriers: [{kind, h, pts}], props: [[x, z, kind, yaw°, extra]] }
+ *                          extra: { areas: [{kind, outer, surface}], barriers: [{kind, h, pts}], lines: [{kind, w, pts}], trees: [[x, z, form, h, r, tint]], props: [[x, z, kind, yaw°, extra]], entrances: [[x, z, main?]] }
  *                          in local meters, for what OSM doesn't map (a pool deck),
  *                          heights: { [osm id]: {h, eave, top} } (scripts/heights.mjs),
  *                          overrides: { [osm id or name]: {levels|height|min|material|skip, ...look} },
@@ -522,6 +524,7 @@ export function processOverpass(raw, opts) {
   const lineNames = new Map(); // street names, for the place file's `streets`
   const waterways = [];
   const bridges = [];
+  const passagePaths = []; // tunnel=building_passage
   const rawShops = [];
   const signs = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, lidar: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
@@ -615,6 +618,7 @@ export function processOverpass(raw, opts) {
         parts.push(b);
         continue;
       }
+      if (override?.passages) b.passages = override.passages.map(bakePassage);
       buildings.push(b);
       added ||= b;
       stats.buildings++;
@@ -757,6 +761,7 @@ export function processOverpass(raw, opts) {
       if (lk.kind === 'crossing' && !lk.style) continue; // unmarked crossing: plain road surface
       const pts = toPts(el.geometry);
       if (pts.length < 2 || !near(pts)) continue;
+      if (tags.tunnel === 'building_passage') passagePaths.push({ pts, width: parseLength(tags.width), clearance: parseLength(tags.maxheight ?? tags.height), road: ROAD_WIDTH[tags.highway] != null });
       const line = { kind: lk.kind, w: r1(lk.w), pts: flat(simplifyLine(pts, 0.4)) };
       if (lk.style) line.style = lk.style;
       if (lk.kind === 'road' || lk.kind === 'service') {
@@ -779,9 +784,15 @@ export function processOverpass(raw, opts) {
   }
 
   for (const a of extra.areas || []) areas.push({ kind: a.kind, outer: flat(a.outer), ...(a.surface ? { surface: a.surface } : {}) });
+  for (const l of extra.lines || []) lines.push({ kind: l.kind || 'path', w: l.w ?? 2.4, pts: flat(l.pts), ...(l.surface ? { surface: l.surface } : {}) });
+  for (const t of extra.trees || []) trees.push([r1(t[0]), r1(t[1]), Math.max(0, TREE_FORMS.indexOf(t[2])), t[3], t[4], t[5] ?? 0]); // [x, z, form, height, crown radius, tint]
   for (const b of extra.barriers || []) barriers.push({ kind: b.kind, h: b.h ?? BARRIER_HEIGHT[b.kind] ?? 1.2, pts: flat(b.pts) });
 
+  for (const [x, z, main] of extra.entrances || []) entrances.push({ x, z, main: !!main });
+
   linkParts(buildings, parts);
+  addPassages(passagePaths, buildings);
+  const passages = buildings.flatMap((b) => b.passages || []);
   const doors = placeDoors(entrances, buildings, r1);
   addNodeCrossings(crossingNodes, lines, r1);
   trimCrossings(lines, r1);
@@ -791,10 +802,20 @@ export function processOverpass(raw, opts) {
     const [x0, z0, x1, z1] = st.within || [-Infinity, -Infinity, Infinity, Infinity];
     for (const p of rawProps) if (p.kind === 'bus' && p.x > x0 && p.z > z0 && p.x < x1 && p.z < z1 && nearestLine(p.x, p.z, st.runs, () => true, 14)) p.shelter = true;
   }
+  // An extra prop without a yaw turns to face the nearest path, like a mapped one.
+  for (const [x, z, kind, yaw] of extra.props || []) if (yaw == null) rawProps.push({ x, z, kind });
   const props = orientProps(mergeShelters(rawProps), lines, r1);
-  for (const [x, z, kind, yaw = 0, ex = 0] of extra.props || []) props.push([r1(x), r1(z), PROP_KINDS.indexOf(kind), Math.round(yaw * (Math.PI / 180) * 100) / 100, ex]);
+  for (const [x, z, kind, yaw, ex = 0] of extra.props || []) if (yaw != null) props.push([r1(x), r1(z), PROP_KINDS.indexOf(kind), Math.round(yaw * (Math.PI / 180) * 100) / 100, ex]);
   dropTreesInBuildings(trees, buildings);
-  const openBarriers = cutBarrierGaps(barriers, lines, r1);
+  // Nothing stands in a passage or its mouths, and fences and hedges open for it like for any path.
+  const clear = ([x, z]) => !passages.some((p) => inPassage(p, x, z, 1));
+  keepOnly(trees, clear);
+  keepOnly(props, clear);
+  const ways = passages.map((p) => {
+    const F = passageFrame(p);
+    return { kind: 'path', w: Math.max(p.w, p.pa?.[0] || 0, p.pb?.[0] || 0), pts: [...F.at(-4, 0), ...F.at(F.L + 4, 0)] };
+  });
+  const openBarriers = cutBarrierGaps(barriers, [...lines, ...ways], r1);
   const shops = placeShops(rawShops, buildings, lines, r1, furnished);
   const rings = buildings.filter((b) => !b.canopy && (b.min || 0) < 1).map((b) => ringWithBox(b.outer));
   const inBuilding = (x, z) => rings.some(({ ring, box }) => x > box[0] && z > box[1] && x < box[2] && z < box[3] && pointInRing(x, z, ring));
@@ -810,6 +831,7 @@ export function processOverpass(raw, opts) {
   Object.assign(stats, {
     parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length,
     waterways: waterways.length, bridges: bridges.length, shops: shops.length, signs: signs.length,
+    passages: passages.length,
   });
 
   return {
@@ -931,6 +953,31 @@ function linkParts(buildings, parts) {
   }
 }
 
+function keepOnly(list, test) {
+  let w = 0;
+  for (const v of list) if (test(v)) list[w++] = v;
+  list.length = w;
+}
+
+/** Opens buildings where OSM maps a path through them, unless their place-file entry lists the passages itself. */
+function addPassages(paths, buildings) {
+  const solid = buildings.filter((b) => !b.canopy && (b.min || 0) < 1).map((b) => ({ b, own: !!b.passages, rings: [b.outer, ...(b.holes || [])].map(pairs) }));
+  const within = (s, x, z) => s.rings.reduce((c, r) => c !== pointInRing(x, z, r), false);
+  for (const { pts, width, clearance, road } of paths) {
+    const [ax, az] = pts[0], [bx, bz] = pts[pts.length - 1];
+    const s = solid.find((q) => within(q, (ax + bx) / 2, (az + bz) / 2));
+    if (!s || s.own) continue;
+    const p = passageFromPath(pts, {
+      rings: s.rings,
+      height: s.b.h,
+      width: width > 0 ? width : road ? 4.5 : 3,
+      clearance: clearance > 2 ? clearance : road ? 3.6 : 3,
+      open: (x, z) => !solid.some((q) => within(q, x, z)),
+    });
+    if (p) (s.b.passages ||= []).push(p);
+  }
+}
+
 /** Snaps entrance nodes onto the nearest building wall; returns [x, z, nx, nz, main] with an outward normal. */
 function placeDoors(entrances, buildings, r1) {
   const doors = [];
@@ -954,10 +1001,21 @@ function placeDoors(entrances, buildings, r1) {
           // Keep the door clear of corners.
           const edgeT = Math.max(1.4 / len, Math.min(1 - 1.4 / len, t));
           if (d < 1 && (!best || d < best.d) && len > 2.8)
-            best = { d, x: ax + edgeT * dx, z: az + edgeT * dz, nx: (sign * dz) / len, nz: (sign * -dx) / len };
+            best = { d, b, x: ax + edgeT * dx, z: az + edgeT * dz, nx: (sign * dz) / len, nz: (sign * -dx) / len };
         }
       });
+      // Doors inside a passage open off its side walls.
+      for (const p of b.passages || [])
+        for (const [ax, az, bx, bz, nx, nz] of passageWalls(p, rings.map(pairs))) {
+          const len = Math.hypot(bx - ax, bz - az);
+          if (len < 1.6) continue;
+          const t = Math.max(0.7 / len, Math.min(1 - 0.7 / len, ((e.x - ax) * (bx - ax) + (e.z - az) * (bz - az)) / (len * len)));
+          const x = ax + t * (bx - ax), z = az + t * (bz - az);
+          const d = Math.hypot(e.x - x, e.z - z);
+          if (d < 1 && (!best || d < best.d)) best = { d, side: true, x, z, nx, nz };
+        }
     }
+    if (best && !best.side && best.b.passages?.some((p) => inPassage(p, best.x, best.z, 0.8))) continue; // the opening is the entrance
     if (best) doors.push([r1(best.x), r1(best.z), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, e.main ? 1 : 0]);
   }
   return doors;

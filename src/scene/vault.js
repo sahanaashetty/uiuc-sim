@@ -159,14 +159,21 @@ export function addVault(gb, ring, y0, spec, roofColor, trimColor) {
     gb.plain.quad(P(-ai, y0, w), P(ai, y0, w), P(ai, y0, back), P(-ai, y0, back), wall, [0, 1, 0]); // sill of the recess
     // Glass up to the inner arc, over a solid dado `sill` high, divided by upright piers and cross bars.
     const sill = y0 + (win.sill ?? 0.5);
-    const top = (u) => y0 - arc.drop + Math.sqrt(Math.max(0, Ri * Ri - u * u));
+    const top = (u, r = Ri) => y0 - arc.drop + Math.sqrt(Math.max(0, r * r - u * u));
     const glass = C(win.glass || '#4a5a63');
+    // The panes run a little past the arc, behind the reveal, so no sliver shows between the two, and
+    // one strip ends where the dado's top meets the arc, or the corner under it would be left open.
+    const Rg = Ri + 0.06;
+    const reach = (y) => Math.sqrt(Math.max(0, Rg * Rg - (y - y0 + arc.drop) ** 2));
+    const ag = reach(y0), us = reach(sill);
     const M = 40;
-    for (let i = 0; i < M; i++) {
-      const u0 = -ai + (2 * ai * i) / M, u1 = -ai + (2 * ai * (i + 1)) / M;
-      const [ta, tb] = [top(u0), top(u1)];
+    const stops = [...Array.from({ length: M + 1 }, (_, i) => -ag + (2 * ag * i) / M), -us, us].sort((p, q) => p - q);
+    for (let i = 0; i + 1 < stops.length; i++) {
+      const [u0, u1] = [stops[i], stops[i + 1]];
+      if (u1 - u0 < 1e-6) continue;
+      const [ta, tb] = [top(u0, Rg), top(u1, Rg)];
       gb.plain.quad(P(u0, y0, back), P(u1, y0, back), P(u1, Math.min(sill, tb), back), P(u0, Math.min(sill, ta), back), wall, n);
-      if (ta > sill || tb > sill)
+      if (Math.max(ta, tb) > sill + 1e-6)
         gb.glass.quad(P(u0, sill, back), P(u1, sill, back), P(u1, Math.max(sill, tb), back), P(u0, Math.max(sill, ta), back), glass, n);
     }
     const bays = win.bays ?? 11;

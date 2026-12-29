@@ -235,7 +235,8 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     const opts = { castShadow: false, receiveShadow: true, name: `ground-${name}` };
     const mesh = name === 'joints' || name === 'concrete' ? gb.tiles(mat, opts) : gb.mesh(mat, opts); // the light layers stay whole
     if (!mesh) continue;
-    mesh.traverse((m) => (m.renderOrder = order));
+    // On the meshes only: a Group's own renderOrder would sort its tiles ahead of the base ground.
+    for (const m of mesh.isMesh ? [mesh] : mesh.children) m.renderOrder = order;
     group.add(mesh);
     if (name === 'joints') jointTiles = mesh.children;
   }

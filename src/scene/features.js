@@ -878,27 +878,6 @@ function balconies(ctx, spec, info) {
   }
 }
 
-/**
- * An open ground floor under a raised building (mid-century dorms): a shadowed recess `width` x `height`
- * in the wall, a glazed lobby at its back, and round columns along its front.
- */
-function undercroft(ctx, spec, info) {
-  const F = placeOnWall(info.outer, spec);
-  if (!F) return;
-  const w = Math.min(spec.width ?? F.len * 0.6, F.len - 0.4), h = spec.height ?? 2.8, n = spec.columns ?? 5;
-  const g = ctx.plain, c = C(spec.color || '#b9b3a7');
-  g.quad(F.P(-w / 2, 0, 0.04), F.P(w / 2, 0, 0.04), F.P(w / 2, h, 0.04), F.P(-w / 2, h, 0.04), C('#4a3a33'), F.N);
-  const lobby = w * 0.55;
-  (ctx.panes || g).quad(F.P(-lobby / 2, 0.1, 0.06), F.P(lobby / 2, 0.1, 0.06), F.P(lobby / 2, h - 0.3, 0.06), F.P(-lobby / 2, h - 0.3, 0.06), GLASS, F.N);
-  for (let i = 0; i <= 6; i++) boxF(g, F, -lobby / 2 + (i * lobby) / 6, 0, 0.09, 0.09, h - 0.3, 0.08, c);
-  for (let i = 0; i < n; i++) {
-    const [x, z] = F.at(n === 1 ? 0 : -w / 2 + 0.5 + (i * (w - 1)) / (n - 1), 0.45);
-    g.cylinder(x, 0, z, 0.24, 0.24, h, 12, c, false);
-    ctx.circles.push([x, z, 0.3]);
-  }
-  boxF(g, F, 0, h, 0.4, w + 0.6, 0.3, 0.8, c, true); // the slab edge over the columns
-}
-
 /** Round columns at given points `at`, from the ground (or y0) up to `h`, on low plinths. */
 function columns(ctx, spec) {
   const c = C(spec.color || '#c2bcb0'), r = spec.r ?? 0.5, y0 = spec.y0 ?? 0;
@@ -934,7 +913,7 @@ function steps(ctx, spec, info) {
   for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (w / 2 + 0.3), 0, (d + n * 0.34) / 2, 0.6, h + 0.25, d + n * 0.34, c.clone().multiplyScalar(0.96));
 }
 
-export const FEATURES = { undercroft, columns, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
+export const FEATURES = { columns, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
 
 // ---------- wall details used by buildings.js ----------
 

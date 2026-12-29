@@ -6,12 +6,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeNormals, offsetRing, maxInset, rng, hashString,
+  GeoBuilder, toPairs, signedArea, centroid, pointInRing, edgeDistance, edgeNormals, offsetRing, maxInset, rng, hashString,
 } from './geo.js';
 import {
   FACADES, FACADE_BAYS_PER_TILE as BAYS, FACADE_FLOORS_PER_TILE as FLOORS, PLAIN_U, MASONRY, recipeBays, recipeHeight,
   makeFacadeTextures, makeRoofTextures, makeRecipeTextures, recipeClass, averageColor,
 } from './textures.js';
+import { passageColumns, passageFloor, passageFrame, passageWalls, wallGaps } from '../osm/passages.js';
 import { tintFor, styleUniforms } from './styles.js';
 import { addGable, addVault, fitsVault, vaultFrame } from './vault.js';
 import { FEATURES, ROOF_MATERIALS, band, quoins, dormers, addChimney, sideOf } from './features.js';
@@ -213,6 +214,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     panes: new GeoBuilder(), // modelled glass: vault windows, atriums
     roofs,
     circles: [],
+    styleOf: {}, // building id -> its wall style and tint, for its passages
     specs,
     facade: (style) => (facadeB[style] ||= new GeoBuilder()),
     masonry: (style) => (masonryB[MASONRY.has(style) || specs[style]?.recipe ? style : 'brick'] ||= new GeoBuilder()),
@@ -222,17 +224,31 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
       return key;
     },
   };
+  // Rings of the parts standing on (or rising through) a building's flat roof at height y.
+  B.above = (b, y) => {
+    const [x0, z0, x1, z1] = boxOf(b.outer);
+    return (area.parts || []).filter((q) => {
+      if (q === b || (q.min || 0) > y + 0.5 || q.h < y + 0.5) return false;
+      const box = boxOf(q.outer);
+      return box[0] < x1 && box[2] > x0 && box[1] < z1 && box[3] > z0;
+    }).map((q) => toPairs(q.outer));
+  };
   const ppm = quality === 'high' ? 40 : 20; // recipe texture resolution, px per metre
   const recipeTextures = (key, lookName) => makeRecipeTextures(specs[key].recipe, { anisotropy, ppm, look: lookName, seed: specs[key].seed });
 
+  const passages = area.buildings.flatMap((b) => b.passages || []);
+  const isPart = new Set(area.parts); // a part is cut by its building's passages
   const visible = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
   for (const b of visible) {
     try {
-      addBuilding(b, B);
+      addBuilding(b, B, b.passages || (isPart.has(b) ? passages.filter((p) => touches(p, b.outer)) : []));
     } catch (err) {
       console.warn('skipped building', b.id, err);
     }
   }
+  // Passages through ground floors: masonry side walls, a ceiling with lights, paving and columns.
+  const inside = { walls: {}, plain: new GeoBuilder(), columns: new GeoBuilder(), lamps: new GeoBuilder() };
+  for (const b of area.buildings) for (const p of b.passages || []) addPassage(b, p, B, inside);
   addDoors(area.doors || [], B.plain);
   for (const key of Object.keys(specs)) if (specs[key].recipe && (facadeB[key] || masonryB[key])) textures[key] = recipeTextures(key, look);
 
@@ -273,6 +289,15 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     roofMats[kind].userData.vAvg = meanVertexColor(m?.geometry);
     if (m) group.add(m);
   }
+  const lampMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0xffd9a0, emissiveIntensity: 0 });
+  const insideMats = { plain: new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x000000 }) };
+  for (const style of Object.keys(inside.walls)) insideMats[style] = new THREE.MeshLambertMaterial({ map: masonryMats[style].map, vertexColors: true, emissiveMap: masonryMats[style].map, emissive: 0x000000 });
+  for (const [gb, mat, name] of [[inside.plain, insideMats.plain, 'passage-ceilings'], [inside.columns, insideMats.plain, 'passage-columns'], [inside.lamps, lampMat, 'passage-lamps'], ...Object.entries(inside.walls).map(([s, gb]) => [gb, insideMats[s], `passage-${s}`])]) {
+    triangles += gb.triangles;
+    const m = gb.mesh(mat, { name, castShadow: gb === inside.columns });
+    mat.userData.vAvg = new THREE.Color(1, 1, 1);
+    if (m) group.add(m);
+  }
   // Textures for styles no building used are never uploaded; free them.
   for (const [style, t] of Object.entries(textures)) {
     if (!facadeB[style]) [t.map, t.emissiveMap].forEach((x) => x.dispose());
@@ -293,6 +318,10 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     }
     for (const [style, mat] of Object.entries(masonryMats)) tint(mat, classOf(style) || 'stone', textureAverage(mat.map));
     for (const [kind, mat] of Object.entries(roofMats)) tint(mat, ROOF_CLASS[kind], textureAverage(mat.map));
+    for (const [style, mat] of Object.entries(insideMats)) {
+      if (style === 'plain') tint(mat, 'concrete', new THREE.Color(1, 1, 1));
+      else mat.color.copy(masonryMats[style].color);
+    }
     tint(plainMat, 'trim', new THREE.Color(1, 1, 1));
     tint(paneMat, 'glass', new THREE.Color(1, 1, 1));
   };
@@ -304,6 +333,8 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
     setNight(night) {
       for (const m of Object.values(facadeMats)) m.emissiveIntensity = night ? 0.95 : 0;
       paneMat.emissive.set(night ? 0x6b5230 : 0x000000);
+      lampMat.emissiveIntensity = night ? 1.6 : 0;
+      for (const [style, m] of Object.entries(insideMats)) m.emissive.set(night ? (style === 'plain' ? 0x4a3a24 : 0x8c7352) : 0x000000);
     },
     /** Swaps facade and roof textures to the 'detailed' or 'clean' (painted) look. Night maps stay. */
     setLook(next) {
@@ -323,6 +354,7 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
         } else t.plainMap?.dispose();
         t.emissiveMap.dispose();
       }
+      for (const [style, m] of Object.entries(insideMats)) if (m.map) m.map = m.emissiveMap = masonryMats[style].map;
       const rt = makeRoofTextures(anisotropy, { look: next });
       for (const [kind, key] of [['flat', 'flat'], ['pitched', 'shingle'], ['metal', 'metal']]) {
         roofMats[kind].map.dispose();
@@ -333,7 +365,76 @@ export function buildBuildings(area, { anisotropy = 4, quality = 'high', look = 
   };
 }
 
-function addBuilding(b, B) {
+/** Bounding box [x0, z0, x1, z1] of a flat ring. */
+function boxOf(f) {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < f.length; i += 2) {
+    box[0] = Math.min(box[0], f[i]);
+    box[1] = Math.min(box[1], f[i + 1]);
+    box[2] = Math.max(box[2], f[i]);
+    box[3] = Math.max(box[3], f[i + 1]);
+  }
+  return box;
+}
+
+/** Does a passage's bounding box reach into a ring's? */
+function touches(p, f) {
+  const r = Math.max(p.w, p.pa?.[0] || 0, p.pb?.[0] || 0) / 2 + 1;
+  const [x0, z0, x1, z1] = boxOf(f);
+  return Math.max(p.a[0], p.b[0]) + r > x0 && Math.min(p.a[0], p.b[0]) - r < x1 && Math.max(p.a[1], p.b[1]) + r > z0 && Math.min(p.a[1], p.b[1]) - r < z1;
+}
+
+/** A builder whose walls leave out the passage openings in one footprint edge, keeping the wall above them. */
+const openWall = (gb, gaps) => ({
+  wall(p, q, y0, y1, color, n, u0 = 0, u1 = 1, v0 = 0, v1 = 1) {
+    const at = (t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+    const piece = (t0, t1, y) => {
+      if (t1 - t0 < 1e-6 || y1 - y < 1e-3) return;
+      gb.wall(at(t0), at(t1), y, y1, color, n, u0 + (u1 - u0) * t0, u0 + (u1 - u0) * t1, v0 + ((v1 - v0) * (y - y0)) / (y1 - y0), v1);
+    };
+    let t = 0;
+    for (const [t0, t1, h] of gaps) {
+      piece(t, t0, y0);
+      piece(t0, t1, Math.max(y0, h));
+      t = t1;
+    }
+    piece(t, 1, y0);
+  },
+});
+
+/** The inside of a passage: side walls in the building's masonry, ceiling, lights, paving and columns. */
+function addPassage(b, p, B, inside) {
+  const rings = [b.outer, ...(b.holes || [])].map(toPairs);
+  const [style, tint] = B.styleOf[b.id] || ['brick', new THREE.Color(1, 1, 1)];
+  const key = MASONRY.has(style) || B.specs[style]?.recipe ? style : 'brick';
+  B.masonry(key); // its plain texture is shared
+  const walls = (inside.walls[key] ||= new GeoBuilder());
+  const sp = B.specs[key];
+  const [su, sv] = sp.recipe ? [1 / (sp.bay * recipeBays(sp.recipe)), 1 / recipeHeight(sp.recipe)] : [1 / (sp.bay * BAYS), 1 / (sp.floor * FLOORS)];
+  const shade = tint.clone().multiplyScalar(0.82); // indoors: less sky than a wall outside
+  for (const [ax, az, bx, bz, nx, nz] of passageWalls(p, rings)) {
+    walls.wall([ax, az], [bx, bz], 0, p.h, shade, [nx, nz], 0, Math.hypot(bx - ax, bz - az) * su, 0, p.h * sv);
+  }
+  const ceil = col('#dedbd2'), pave = col('#a7a298');
+  for (const q of passageFloor(p, rings)) {
+    const at = (y) => q.map(([x, z]) => [x, y, z]);
+    inside.plain.quad(...at(p.h), ceil, [0, -1, 0]);
+    inside.plain.quad(...at(0.035), pave, [0, 1, 0]);
+  }
+  const F = passageFrame(p);
+  const yaw = Math.atan2(-F.d[1], F.d[0]);
+  const n = Math.max(1, Math.round(F.L / 4));
+  for (let i = 0; i < n; i++) {
+    const [x, z] = F.at(((i + 0.5) / n) * F.L, 0);
+    inside.lamps.box(x, p.h - 0.07, z, 1.2, 0.07, 0.26, yaw, col('#ece8dc'), true);
+  }
+  for (const [x, z] of passageColumns(p)) {
+    inside.columns.cylinder(x, 0, z, 0.24, 0.24, p.h, 14, col('#b5afa3'), false);
+    B.circles.push([x, z, 0.26]);
+  }
+}
+
+function addBuilding(b, B, passages = []) {
   const { plain, roofs, specs } = B;
   const look = b.look || {};
   const r = rng(hashString(b.seed || b.id)); // blocks of one building share its wall style
@@ -358,6 +459,7 @@ function addBuilding(b, B) {
   const trim = look.trim ? col(look.trim) : col(TRIM[style] || recipe?.stone || '#e4dccb').multiplyScalar(0.94 + r() * 0.08);
   const tint = wallTint(b, style, r, !!recipe);
   const neutral = new THREE.Color(0.97, 0.97, 0.97);
+  B.styleOf[b.id] = [style, tint];
 
   // Roof height and where the walls stop.
   const [cx, cz] = centroid(outer);
@@ -405,14 +507,16 @@ function addBuilding(b, B) {
   let ridgeY = wallTop;
   const baseH = look.base && !recipe && wallH > 6 ? Math.min(look.base.h ?? 4.4, wallH - 3) : 0;
   const baseStyle = baseH ? (FACADES[look.base.wall] ? look.base.wall : 'rubble') : null;
-  const facadeOf = (st) => (b.canopy ? plain : B.facade(st));
+  let gaps = []; // passage openings in the footprint edge being drawn
+  const cut = (gb) => (gaps.length ? openWall(gb, gaps) : gb);
+  const facadeOf = (st) => cut(b.canopy ? plain : B.facade(st));
   const uOff = Math.floor(r() * BAYS) / BAYS; // varies which windows are lit at night
   const pitchedB = look.roofMaterial === 'metal' ? roofs.metal : roofs.pitched;
   /** Wall style for a wall facing outward along n: the look's style (or recipe) for that side, or the building's. */
-  const styleFor = (n) => {
+  const styleFor = (n, court = false) => {
     const side = sideOf(n);
-    const st = look.sides?.[side];
-    if (st && typeof st === 'object') return B.recipe(`${b.id}:${side}`, st);
+    const st = (court && look.courtyard?.[side]) || look.sides?.[side];
+    if (st && typeof st === 'object') return B.recipe(hashString(JSON.stringify(st)), st); // walls with one design share its texture
     return st && FACADES[st] ? st : style;
   };
 
@@ -477,25 +581,27 @@ function addBuilding(b, B) {
         const q = ring[(i + 1) % ring.length];
         const n = normals[i];
         const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        gaps = min < 1 ? wallGaps(...p, ...q, passages) : [];
         let y0 = min;
         if (hasPlinth) {
-          plain.wall(p, q, y0, y0 + plinthH, plinthC, n);
+          cut(plain).wall(p, q, y0, y0 + plinthH, plinthC, n);
           y0 += plinthH;
         }
         if (baseH) {
           // A window-free base (e.g. behind an arcade) uses the style's plain masonry map.
-          if (basePlain) B.masonry(baseStyle).wall(p, q, y0, mainY0, baseTint, n, acc * bsu, (acc + len) * bsu, (y0 - min) * bsv, (mainY0 - min) * bsv);
+          if (basePlain) cut(B.masonry(baseStyle)).wall(p, q, y0, mainY0, baseTint, n, acc * bsu, (acc + len) * bsu, (y0 - min) * bsv, (mainY0 - min) * bsv);
           else facadeWall(baseStyle, p, q, y0, mainY0, n, baseTint, vb, acc);
           y0 = mainY0;
         }
         if (b.canopy) plain.wall(p, q, y0, wallTop, trim, n);
         else {
-          const st = styleFor(n);
+          const st = styleFor(n, ri > 0);
           facadeWall(st, p, q, y0, corniceY, n, st === style ? tint : neutral, vFor(st), acc);
         }
         acc += len;
       }
     });
+    gaps = [];
 
     if (baseH) band(plain, rings, mainY0 - 0.12, 0.34, 0.1, trim); // water table over the stone base
     for (const y of look.belts || []) if (min + y > mainY0 + 0.5 && min + y < corniceY - 0.5) band(plain, rings, min + y, 0.3, 0.07, trim);
@@ -552,7 +658,7 @@ function addBuilding(b, B) {
       else roofs.flat.cap(rings, capY, roofC);
       parapet = true;
       ridgeY = capY;
-      if (!look.wall) addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r);
+      if (!look.wall) addRooftopUnits(plain, innerRings[0] || outer, wallTop, area, r, B.above(b, wallTop));
     } else if (tall && !flatRoof && !/dome|onion|round|vault/.test(shape) && look.cornice !== false) {
       const ch = look.cornice?.h ?? 0.45;
       band(plain, [outer], wallTop - ch, ch, look.cornice?.out ?? 0.18, trim); // cornice under the eaves
@@ -778,7 +884,8 @@ function addDome(plain, ring, cx, cz, y0, h, color, onion, opts = {}) {
   plain.cylinder(cx, y0 + h - 0.05, cz, 0.35, 0.05, 1.4, 8, color.clone().multiplyScalar(0.8));
 }
 
-function addRooftopUnits(plain, ring, y, area, r) {
+/** Air handlers on a big flat roof, clear of its edges and of any `blocks` (rings) that stand on it. */
+function addRooftopUnits(plain, ring, y, area, r, blocks = []) {
   if (area < 500) return;
   const count = Math.min(5, Math.floor(area / 900) + 1);
   const xs = ring.map((p) => p[0]);
@@ -801,7 +908,9 @@ function addRooftopUnits(plain, ring, y, area, r) {
     if (!pointInRing(x, z, inner)) continue;
     const big = r() < 0.35;
     const c = col(big ? '#9fa3a6' : '#c3c6c8').multiplyScalar(0.92 + r() * 0.12);
-    plain.box(x, y, z, big ? 4 + r() * 3 : 1.6 + r() * 1.4, big ? 2.2 + r() : 1.1 + r() * 0.6, big ? 3 + r() * 2 : 1.4 + r(), yaw, c);
+    const [w, h, d] = [big ? 4 + r() * 3 : 1.6 + r() * 1.4, big ? 2.2 + r() : 1.1 + r() * 0.6, big ? 3 + r() * 2 : 1.4 + r()];
+    if (blocks.some((q) => pointInRing(x, z, q) || edgeDistance(x, z, q) < Math.hypot(w, d) / 2 + 0.6)) continue;
+    plain.box(x, y, z, w, h, d, yaw, c);
     k++;
   }
 }

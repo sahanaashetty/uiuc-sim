@@ -256,6 +256,17 @@ export function pointInRing(x, z, ring) {
   return inside;
 }
 
+/** Distance from (x, z) to the nearest edge of a ring. */
+export function edgeDistance(x, z, ring) {
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, az] = ring[j], dx = ring[i][0] - ax, dz = ring[i][1] - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(x - ax - t * dx, z - az - t * dz));
+  }
+  return best;
+}
+
 /**
  * Outward normals (pointing away from the building mass) for each edge i -> i+1.
  * For holes (courtyards) "outward" points into the courtyard.

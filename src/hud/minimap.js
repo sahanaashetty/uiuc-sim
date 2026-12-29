@@ -72,6 +72,16 @@ export class Minimap {
       g.fill('evenodd');
       g.stroke();
     }
+    // Ways through a building, so you can find the openings.
+    g.strokeStyle = css(GROUND_COLORS.path);
+    g.lineCap = 'butt';
+    for (const b of area.buildings) for (const p of b.passages || []) {
+      g.beginPath();
+      g.moveTo(X(p.a[0]), Z(p.a[1]));
+      g.lineTo(X(p.b[0]), Z(p.b[1]));
+      g.lineWidth = Math.max(2, p.w * scale);
+      g.stroke();
+    }
     this.map = { canvas: c, ox, oz, scale };
   }
 
