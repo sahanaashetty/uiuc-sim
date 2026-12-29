@@ -599,7 +599,7 @@ export function addChimney(ctx, x, z, spec, info) {
   masonryPrism(ctx, spec.wall || ctx.chimneyStyle || ctx.style, ring, info.wallTop - 0.5, y1);
   const cap = C(spec.cap || ctx.trim);
   ctx.plain.box(x, y1, z, w + 0.25, 0.28, d + 0.25, yaw, cap);
-  const pots = Math.max(1, Math.round(d / 0.9));
+  const pots = spec.pots ?? Math.max(1, Math.round(d / 0.9)); // 0 for a plain brick penthouse
   const c = Math.cos(yaw), s = Math.sin(yaw);
   for (let i = 0; i < pots; i++) {
     const lz = -d / 2 + ((i + 0.5) * d) / pots;
@@ -780,17 +780,20 @@ function plainBand(ctx, spec, info) {
 
 /**
  * Free-standing stone pylons with a lantern on top, e.g. flanking an entrance: `at` is a list of
- * [x, z] points; h is the height to the top of the cap, w the shaft's width.
+ * [x, z] points; h is the height to the top of the cap, w the shaft's width. With a `facade` recipe
+ * the shaft is built of its masonry, e.g. a colonnade's brick piers with stone caps `cap` m high.
  */
 function pylons(ctx, spec) {
   const c = C(spec.color || ctx.trim);
-  const h = spec.h ?? 4.5, w = spec.w ?? 0.8;
+  const h = spec.h ?? 4.5, w = spec.w ?? 0.8, cap = spec.cap ?? 0.35;
   const lamp = C(spec.lampColor || '#2b2b2a');
+  const shaft = spec.facade && ctx.recipeStyle(spec.facade);
   for (const [x, z] of spec.at || []) {
     const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(x, z);
     ctx.plain.box(x, 0, z, w + 0.4, 0.7, w + 0.4, yaw, c.clone().multiplyScalar(0.92));
-    ctx.plain.box(x, 0.7, z, w, h - 1.05, w, yaw, c);
-    ctx.plain.box(x, h - 0.35, z, w + 0.25, 0.35, w + 0.25, yaw, c);
+    if (shaft) masonryPrism(ctx, shaft, square(x, z, w, yaw), 0.7, h - cap);
+    else ctx.plain.box(x, 0.7, z, w, h - cap - 0.7, w, yaw, c);
+    ctx.plain.box(x, h - cap, z, w + 0.25, cap, w + 0.25, yaw, c);
     if (spec.lamp !== false) {
       // A lantern: dark frame, pale glass, a small cap.
       ctx.plain.box(x, h, z, 0.5, 0.12, 0.5, yaw, lamp);
@@ -801,7 +804,144 @@ function pylons(ctx, spec) {
   }
 }
 
-export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons };
+/**
+ * A steel portal frame standing in front of a wall, framing an entrance (a modern storefront's
+ * tall "picture frame"): two posts `width` apart and a lintel `height` up, `out` m in front of the
+ * wall, of box section `size` x `depth`, with short arms back to the wall at the top.
+ */
+function portal(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#1f2022');
+  const W = spec.width ?? 6, H = spec.height ?? 9, s = spec.size ?? 0.5, out = spec.out ?? 0.7, d = spec.depth ?? 0.5;
+  for (const sg of [-1, 1]) {
+    const u = sg * (W / 2 - s / 2);
+    boxF(ctx.plain, F, u, 0, out, s, H, d, c);
+    boxF(ctx.plain, F, u, H - s, out / 2, s, s, out, c); // arm back to the wall
+    const [x, z] = F.at(u, out);
+    ctx.circles.push([x, z, Math.max(s, d) * 0.6]);
+  }
+  boxF(ctx.plain, F, 0, H - s, out, W, s, d, c);
+}
+
+/**
+ * An open steel pergola, e.g. over a roof deck: posts up from `base` (default the roof) to beams
+ * `h` above it round a `w` x `d` rectangle centred `at` (local x along the building's walls), with
+ * joists across every `spacing` m.
+ */
+function pergola(ctx, spec, info) {
+  const [cx, cz] = spec.at;
+  const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(cx, cz);
+  const c = C(spec.color || '#1f2022');
+  const w = spec.w ?? 6, d = spec.d ?? 4, s = spec.size ?? 0.25;
+  const y0 = spec.base ?? info.wallTop ?? 0, y1 = y0 + (spec.h ?? 3);
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const P = (lx, lz) => [cx + lx * cs + lz * sn, cz - lx * sn + lz * cs]; // GeoBuilder.box's local axes
+  const nx = Math.max(1, Math.round(w / (spec.postSpacing ?? 5))), nz = Math.max(1, Math.round(d / (spec.postSpacing ?? 5)));
+  const posts = new Set();
+  for (let i = 0; i <= nx; i++) for (const j of [0, nz]) posts.add(`${i},${j}`);
+  for (let j = 0; j <= nz; j++) for (const i of [0, nx]) posts.add(`${i},${j}`);
+  for (const key of posts) {
+    const [i, j] = key.split(',').map(Number);
+    const [x, z] = P(-w / 2 + (w * i) / nx, -d / 2 + (d * j) / nz);
+    ctx.plain.box(x, y0, z, s, y1 - y0, s, yaw, c);
+  }
+  // Perimeter beams, then joists across the short way.
+  for (const sg of [-1, 1]) {
+    const [bx, bz] = P(0, (sg * d) / 2);
+    ctx.plain.box(bx, y1 - s * 1.6, bz, w + s, s * 1.6, s, yaw, c);
+    const [ex, ez] = P((sg * w) / 2, 0);
+    ctx.plain.box(ex, y1 - s * 1.6, ez, s, s * 1.6, d + s, yaw, c);
+  }
+  const step = spec.spacing ?? 0.9;
+  const along = w >= d;
+  const span = along ? w : d;
+  for (let t = -span / 2 + step; t < span / 2 - step / 2; t += step) {
+    const [jx, jz] = along ? P(t, 0) : P(0, t);
+    if (along) ctx.plain.box(jx, y1 - s * 0.6, jz, s * 0.45, s * 0.6, d, yaw, c);
+    else ctx.plain.box(jx, y1 - s * 0.6, jz, w, s * 0.6, s * 0.45, yaw, c);
+  }
+}
+
+/**
+ * A stack of balconies on a wall (e.g. an apartment tower's balcony column): `n` slabs `w` wide
+ * sticking out `d` m, the first at `y0` and then every `every` m, each with a railing on three sides.
+ */
+function balconies(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#e6e3dc'), rail = C(spec.rail || '#2a2b2d');
+  const w = spec.w ?? 4, d = spec.d ?? 1.4, y0 = spec.y0 ?? 3.6, every = spec.every ?? 3, n = spec.n ?? 1;
+  const slab = 0.2, rh = 1.05;
+  for (let i = 0; i < n; i++) {
+    const y = y0 + i * every;
+    boxF(ctx.plain, F, 0, y, d / 2, w, slab, d, c, true);
+    boxF(ctx.plain, F, 0, y + slab, d - 0.03, w, rh, 0.06, rail);
+    for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (w / 2 - 0.03), y + slab, d / 2, 0.06, rh, d, rail);
+  }
+}
+
+/** Round columns at given points `at`, from the ground (or y0) up to `h`, on low plinths. */
+function columns(ctx, spec) {
+  const c = C(spec.color || '#c2bcb0'), r = spec.r ?? 0.5, y0 = spec.y0 ?? 0;
+  for (const [x, z] of spec.at || []) {
+    ctx.plain.cylinder(x, y0, z, r * 1.5, r * 1.5, 0.9, 16, c.clone().multiplyScalar(0.9));
+    ctx.plain.cylinder(x, y0 + 0.9, z, r, r, spec.h - y0 - 0.9, 16, c);
+    ctx.circles.push([x, z, r * 1.5]);
+  }
+}
+
+/** A flat canopy or slab on a wall: `w` x `d`, `h` thick, its underside at `y`, on thin posts at the front if `posts`. */
+function canopy(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#e9e9e6'), w = Math.min(spec.w ?? 4, F.len + 4), d = spec.d ?? 2, y = spec.y ?? 3;
+  boxF(ctx.plain, F, 0, y, d / 2, w, spec.h ?? 0.35, d, c, true);
+  const n = spec.posts ?? 0;
+  for (let i = 0; i < n; i++) {
+    const [x, z] = F.at(n === 1 ? 0 : -w / 2 + 0.3 + (i * (w - 0.6)) / (n - 1), d - 0.3);
+    ctx.plain.box(x, 0, z, 0.2, y, 0.2, F.yaw, c);
+    ctx.circles.push([x, z, 0.2]);
+  }
+}
+
+/**
+ * A flight of steps up to a platform `h` high in front of a wall: `w` wide, platform `d` deep. The
+ * flight can be narrower (`stepWidth`) and have `rails` white handrails spread across it.
+ */
+function steps(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#c9c3b6'), h = spec.h ?? 1, w = spec.w ?? 6, d = spec.d ?? 3;
+  const sw = spec.stepWidth ?? w, tread = 0.34;
+  const n = Math.max(1, Math.round(h / 0.17));
+  const run = n * tread;
+  boxF(ctx.plain, F, 0, 0, d / 2, w, h, d, c);
+  for (let i = 1; i < n; i++) boxF(ctx.plain, F, 0, 0, d + (i - 0.5) * tread, sw, h * (1 - i / n), tread, c.clone().multiplyScalar(i % 2 ? 0.93 : 1));
+  const from = sw < w ? d : 0; // cheek walls: beside the flight, and the platform too when it is no wider
+  for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (sw / 2 + 0.3), 0, (from + d + run) / 2, 0.6, h + 0.25, d + run - from, c.clone().multiplyScalar(0.96));
+  const railC = C(spec.railColor || '#e4e7e8');
+  for (let k = 0; k < (spec.rails || 0); k++) {
+    const u = spec.rails === 1 ? 0 : -sw / 2 + 0.25 + (k * (sw - 0.5)) / (spec.rails - 1);
+    const y = (out) => h * Math.max(0, Math.min(1, 1 - (out - d) / run)); // the slope of the flight
+    const stops = [d - 0.7, d, d + run / 2, d + run];
+    for (const out of stops) ctx.plain.beam(F.P(u, y(out), out), F.P(u, y(out) + 0.92, out), 0.025, railC);
+    for (const lift of [0.5, 0.92]) for (let i = 0; i + 1 < stops.length; i++) ctx.plain.beam(F.P(u, y(stops[i]) + lift, stops[i]), F.P(u, y(stops[i + 1]) + lift, stops[i + 1]), 0.03, railC);
+  }
+  // The ground is flat, so nobody can climb it: a platform too high to see over from its foot blocks the
+  // way, and so do the steps above that height.
+  if (h > 1.2) {
+    const reach = d + (1 - 1.2 / h) * run;
+    const block = (half, w0, w1) => {
+      const c4 = [F.at(-half, w0), F.at(-half, w1), F.at(half, w1), F.at(half, w0)];
+      c4.slice(1).forEach((q, i) => ctx.segments.push([...c4[i], ...q]));
+    };
+    block(w / 2, 0, d);
+    block(sw / 2 + 0.6, d, reach);
+  }
+}
+
+export const FEATURES = { columns, canopy, steps, portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
 
 // ---------- wall details used by buildings.js ----------
 

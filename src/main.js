@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { buildWorld } from './scene/world.js';
 import { Environment, TIMES } from './scene/sky.js';
-import { STYLES, STYLE_IDS, setStyleUniforms, styleUniforms, styleId, toneMappingFor } from './scene/styles.js';
+import { STYLES, STYLE_IDS, setStyleUniforms, styleUniforms, styleId, toneMappingFor, seasonOf } from './scene/styles.js';
+import { SEASONS, paintUniforms, setPaintUniforms } from './scene/painterly.js';
 import { makeNoiseTexture } from './scene/textures.js';
 import { PostPass } from './scene/post.js';
 import { Precipitation, PRESETS, CLEAR, WEATHER_MODES, applyWeatherUniforms, fetchLiveWeather, overcastOf } from './scene/weather.js';
@@ -54,6 +55,8 @@ const state = {
   style: styleId(localStorage.getItem('style')), // older saved names (anime, toy) map to their successors
   weatherMode: localStorage.getItem('weather') || 'clear', // 'clear', 'live' or a preset
   weather: CLEAR,
+  season: SEASONS[0], // Painterly's; Life-sim's trees follow the calendar
+  elsewhere: null, // the other styles' time and weather while Painterly is on
 };
 
 function setStatus(text, isError = false) {
@@ -300,6 +303,11 @@ document.querySelectorAll('input[name="weather"]').forEach((el) =>
     if (el.checked) setWeatherMode(el.value);
   }),
 );
+document.querySelectorAll('input[name="season"]').forEach((el) =>
+  el.addEventListener('change', () => {
+    if (el.checked) setSeason(el.value);
+  }),
+);
 $('btn-link').addEventListener('click', async () => {
   const link = currentLink();
   history.replaceState(null, '', link);
@@ -447,7 +455,7 @@ let liveRequest = 0;
 function setWeatherMode(mode) {
   if (!WEATHER_MODES.some(([id]) => id === mode)) mode = 'clear';
   state.weatherMode = mode;
-  localStorage.setItem('weather', mode);
+  if (!state.elsewhere) localStorage.setItem('weather', mode); // Painterly's weather is its own
   clearInterval(liveTimer);
   liveTimer = null;
   liveRequest++; // ignore any live answer still on its way
@@ -490,6 +498,7 @@ function showWeather(w) {
     state.world.setWeather(w);
     state.world.setBakedShade(env.bakedShade);
   }
+  applyPaint();
   weatherControls();
   if (w.live) weatherChip(`Live: ${w.label}${w.tempC == null ? '' : `, ${formatTemp(w.tempC)}`}`);
   else if (state.weatherMode !== 'live') weatherChip('');
@@ -521,6 +530,20 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') refreshLiveWeather(); // cached for 10 minutes
 });
 
+/** Painterly's leaf light, lawn colours and season, for the current time of day and weather. */
+function applyPaint() {
+  const on = state.style === 'painterly';
+  setPaintUniforms({ on, look: env.look, sunDir: env.sunDir, overcast: overcastOf(state.weather), season: state.season });
+  state.world?.setSeason(on ? state.season : seasonOf(new Date()));
+}
+
+/** One of SEASONS; only Painterly shows it. */
+function setSeason(season) {
+  state.season = SEASONS.includes(season) ? season : SEASONS[0];
+  document.querySelectorAll('input[name="season"]').forEach((el) => (el.checked = el.value === state.season));
+  applyPaint();
+}
+
 /** Sky, light, fog and the ground's baked shadows for the current style, time of day and weather. */
 function applyLighting() {
   document.body.style.background = env.setTime(state.time);
@@ -530,11 +553,13 @@ function applyLighting() {
     state.world.setSun(env.sunDir); // re-bakes ground shadows when the sun moves
     state.world.setBakedShade(env.bakedShade);
   }
+  applyPaint();
 }
 
 /**
  * Switches the render style in place: materials, palette, foliage, lighting, sky, fog, shadows,
- * post-processing and the look of rain and snow. Nothing is reloaded.
+ * post-processing and the look of rain and snow. Nothing is reloaded. Painterly always opens on a
+ * clear fall morning; leaving it brings back the time and weather the other styles had.
  */
 function applyStyle(id) {
   id = styleId(id);
@@ -547,7 +572,15 @@ function applyStyle(id) {
   precip.setLook(S.precip);
   if (state.world) state.world.setStyle(S);
   env.setStyle(id);
-  applyLighting();
+  const painterly = id === 'painterly';
+  if (painterly !== !!state.elsewhere) {
+    const { time, weather } = painterly ? { time: 'day', weather: 'clear' } : state.elsewhere;
+    state.elsewhere = painterly ? { time: state.time, weather: state.weatherMode } : null;
+    if (painterly) setSeason(SEASONS[0]);
+    setTime(time);
+    setWeatherMode(weather);
+  } else applyLighting();
+  $('season').hidden = !painterly;
   localStorage.setItem('style', id);
   document.querySelectorAll('#style-switch button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.style === id)));
   document.querySelectorAll('input[name="style"]').forEach((el) => (el.checked = el.value === id));
@@ -586,6 +619,7 @@ renderer.setAnimationLoop((now) => {
   player.update(dt);
   env.update(camera, t);
   precip.update(camera, t, renderer);
+  if (!player.reducedMotion) paintUniforms.uCloudOff.value.set(t * 0.0009, t * 0.0004); // cloud shadows drift
   if (state.world) {
     state.world.update(player.reducedMotion ? 0 : t, camera);
     const live = env.shadowArea;
@@ -614,6 +648,6 @@ boot();
 // Handle for debugging and automated checks: open the page with ?debug.
 if (new URLSearchParams(location.search).has('debug'))
   window.__app = {
-    THREE, camera, player, state, search, applyStyle, setTime, setWeatherMode, showWeather, precip, renderer, scene, env, post,
+    THREE, camera, player, state, search, applyStyle, setTime, setWeatherMode, setSeason, showWeather, precip, renderer, scene, env, post,
     toggleNight: () => setTime(state.night ? 'day' : 'night'),
   };

@@ -4,6 +4,8 @@
 // fences and hedges are extra segments. Everything is bucketed in a uniform grid.
 // Low obstacles carry their height, so a jump whose feet clear the top passes over.
 
+import { inPassage, passageWalls, solidSpans, wallGaps } from './osm/passages.js';
+
 const CELL = 16; // meters
 
 export class Collider {
@@ -25,13 +27,20 @@ export class Collider {
       if (b.canopy || (b.min || 0) > eyeHeight + 0.3) return;
       const rings = [b.outer, ...(b.holes || [])];
       const pi = this.polys.length;
-      this.polys.push({ outer: b.outer, holes: b.holes || [], bbox: bboxOf(b.outer) });
+      const passages = b.passages || [];
+      this.polys.push({ outer: b.outer, holes: b.holes || [], passages, bbox: bboxOf(b.outer) });
       for (const ring of rings) {
         const n = ring.length / 2;
         for (let i = 0; i < n; i++) {
           const j = (i + 1) % n;
-          this.addSeg(ring[i * 2], ring[i * 2 + 1], ring[j * 2], ring[j * 2 + 1]);
+          const ax = ring[i * 2], az = ring[i * 2 + 1], dx = ring[j * 2] - ax, dz = ring[j * 2 + 1] - az;
+          // Walls stop at a passage's mouth and carry on after it.
+          for (const [t0, t1] of solidSpans(wallGaps(ax, az, ax + dx, az + dz, passages))) this.addSeg(ax + dx * t0, az + dz * t0, ax + dx * t1, az + dz * t1);
         }
+      }
+      if (passages.length) {
+        const pairs = rings.map((f) => Array.from({ length: f.length / 2 }, (_, i) => [f[i * 2], f[i * 2 + 1]]));
+        for (const p of passages) for (const [ax, az, bx, bz] of passageWalls(p, pairs)) this.addSeg(ax, az, bx, bz);
       }
       const [x0, z0, x1, z1] = this.polys[pi].bbox;
       this.forCells(x0, z0, x1, z1, (k) => push(this.polyGrid, k, pi));
@@ -135,14 +144,14 @@ export class Collider {
     return [x, z];
   }
 
-  /** Index into this.polys of the building containing (x, z), or -1. */
+  /** Index into this.polys of the building containing (x, z), or -1. A passage through it is open ground. */
   inside(x, z) {
     const k = `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
     for (const pi of this.polyGrid.get(k) || []) {
       const p = this.polys[pi];
       const [x0, z0, x1, z1] = p.bbox;
       if (x < x0 || x > x1 || z < z0 || z > z1) continue;
-      if (pointInFlat(x, z, p.outer) && !p.holes.some((h) => pointInFlat(x, z, h))) return pi;
+      if (pointInFlat(x, z, p.outer) && !p.holes.some((h) => pointInFlat(x, z, h)) && !p.passages.some((q) => inPassage(q, x, z))) return pi;
     }
     return -1;
   }

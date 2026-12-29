@@ -8,10 +8,11 @@ import { buildGround } from './ground.js';
 import { buildTrees } from './trees.js';
 import { buildProps } from './props.js';
 import { buildWater, inChannel, coveredByChannels, outsideChannels } from './water.js';
-import { buildShops } from './shops.js';
+import { buildShops, buildSigns } from './shops.js';
 import { buildGrass } from './grass.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
+import { setLamps } from './painterly.js';
 import { stylizeObject, seasonOf } from './styles.js';
 
 export { GROUND_COLORS } from './ground.js';
@@ -54,20 +55,22 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   lap('buildings');
   const props = buildProps(site, { quality });
   const shops = buildShops(area.shops || []);
+  const signs = buildSigns(area.signs || []);
   lap('props');
 
   const group = new THREE.Group();
   group.name = 'world';
-  group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group);
+  group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group, signs.group);
   if (pick.mesh) group.add(pick.mesh);
   stylizeObject(group); // every material follows the render style's lighting (styles.js)
+  setLamps([...props.lamps, ...shops.lamps, ...buildings.lamps]);
 
   // The swaying grass field (Painterly) is built the first time a style asks for it.
   let grass = null;
   const ensureGrass = () => {
     if (!grass) {
-      grass = buildGrass({ lawn: ground.lawnMask(), groundMap: ground.map, extent: ground.extent, grassTint: ground.grassTint, quality });
-      group.add(grass.mesh);
+      grass = buildGrass({ lawn: ground.lawnMask(), frame: ground.frame, quality });
+      group.add(grass.group);
       if (weather) grass.setWind(weather);
     }
     return grass;
@@ -76,21 +79,27 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   let weather = null;
   // Tree colours follow the season and the weather (wet greens in rain, bare branches under snow).
   const conditions = { season: seasonOf(new Date()), rain: false, snow: false };
-  const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles;
+  const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles + signs.triangles;
 
   const world = {
     group,
     pick,
-    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments] },
+    obstacles: { circles: [...treeLayer.circles, ...props.circles, ...buildings.circles], segments: [...props.segments, ...water.segments, ...shops.segments, ...buildings.segments] },
     get triangles() {
-      const blobs = style?.foliage === 'blobs' ? treeLayer.blobTriangles : 0;
-      return baseTriangles + blobs + (grass?.mesh.visible ? grass.blades * 2 : 0);
+      return baseTriangles + treeLayer.foliageTriangles + (grass?.group.visible ? grass.blades : 0);
     },
     timings,
+    /** 'spring', 'summer' or 'fall': the painted styles' trees change colour. */
+    setSeason(season) {
+      if (conditions.season === season) return;
+      conditions.season = season;
+      treeLayer.setPalette(style?.palette || null, conditions);
+    },
     setNight(night) {
       buildings.setNight(night);
       props.setNight(night);
       shops.setNight(night);
+      signs.setNight(night);
     },
     setLiveShadow(x, z, r) {
       ground.setLiveShadow(x, z, r);
@@ -114,9 +123,9 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       treeLayer.setPalette(p, conditions);
       if (S.grass) {
         const g = ensureGrass();
-        g.mesh.visible = true;
+        g.group.visible = true;
         g.setFlowers(p?.flowers || []);
-      } else if (grass) grass.mesh.visible = false;
+      } else if (grass) grass.group.visible = false;
     },
     /** A weather state (weather.js): the wind sways the grass; rain and snow recolour the trees. */
     setWeather(w) {
@@ -135,15 +144,17 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       ground.setSun(dir);
     },
     update(t, camera) {
-      treeLayer.update(t);
+      treeLayer.update(t, camera);
       water.update(t);
-      if (grass?.mesh.visible && camera) grass.update(camera, t);
+      if (camera) ground.update(camera);
+      if (grass?.group.visible && camera) grass.update(camera, t);
     },
     dispose() {
       disposeObject(group);
       ground.dispose();
       water.dispose();
       shops.dispose();
+      signs.dispose();
       grass?.dispose();
       noise.dispose();
     },

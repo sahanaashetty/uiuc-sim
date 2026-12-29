@@ -8,7 +8,7 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { bboxAround, overpassQuery, processOverpass, makeProjection } from '../src/osm/process.js';
+import { areaBboxes, placeOptions, overpassQuery, processOverpass, makeProjection } from '../src/osm/process.js';
 
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 
@@ -25,7 +25,9 @@ if (!configPath) {
 
 const place = JSON.parse(await readFile(configPath, 'utf8'));
 const id = place.id || basename(configPath, '.json');
-const size = place.size || 1000;
+const bounds = placeOptions(place); // center, size, bbox and extend
+// Measured heights, if scripts/heights.mjs has been run for this place.
+const heights = await readFile(configPath.replace(/\.json$/, '.heights.json'), 'utf8').then((t) => JSON.parse(t).heights, () => ({}));
 
 async function fetchOverpass(query) {
   for (const url of ENDPOINTS) {
@@ -48,10 +50,10 @@ async function fetchOverpass(query) {
 const rawPath = flag('--raw');
 const raw = rawPath
   ? JSON.parse(await readFile(rawPath, 'utf8'))
-  : await fetchOverpass(overpassQuery(bboxAround(place.center.lat, place.center.lon, size)));
+  : await fetchOverpass(overpassQuery(areaBboxes(bounds)));
 if (flag('--save-raw')) await writeFile(flag('--save-raw'), JSON.stringify(raw));
 
-const area = processOverpass(raw, { center: place.center, name: place.name, size, overrides: place.overrides, defaults: place.defaults });
+const area = processOverpass(raw, { ...bounds, name: place.name, heights, overrides: place.overrides, defaults: place.defaults, extra: place.extra, streets: place.streets });
 area.id = id;
 
 if (place.spawn) {
@@ -74,7 +76,8 @@ const pct = (n) => `${((100 * n) / Math.max(1, s.buildings)).toFixed(0)}%`;
 console.log(`wrote ${out} (${(json.length / 1024).toFixed(0)} KB)`);
 console.log(`  buildings ${s.buildings} (${s.named} named, ${s.dropped} slivers dropped)`);
 console.log(
-  `  height from: tag ${pct(s.heightFrom.height)}, levels ${pct(s.heightFrom.levels)}, override ${pct(s.heightFrom.override)}, default ${pct(s.heightFrom.default)}`,
+  `  height from: tag ${pct(s.heightFrom.height)}, LiDAR ${pct(s.heightFrom.lidar)}, levels ${pct(s.heightFrom.levels)}, override ${pct(s.heightFrom.override)}, default ${pct(s.heightFrom.default)} (${s.heightFrom.default})`,
 );
 console.log(`  ground areas ${area.areas.length}, lines ${area.lines.length}`);
-console.log(`  parts ${area.parts.length}, trees ${area.trees.length}, props ${area.props.length}, doors ${area.doors.length}, barrier pieces ${area.barriers.length}`);
+console.log(`  parts ${area.parts.length}, trees ${area.trees.length}, props ${area.props.length}, doors ${area.doors.length}, barrier pieces ${area.barriers.length}, storefronts ${area.shops.length}`);
+for (const st of s.street || []) console.log(`  ${st.name}: added ${Object.entries(st.added).map(([k, n]) => `${n} ${k}`).join(', ')}`);

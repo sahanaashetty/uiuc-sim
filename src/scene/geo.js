@@ -182,6 +182,94 @@ export class GeoBuilder {
     m.name = name;
     return m;
   }
+
+  /**
+   * The same mesh cut into square tiles of the map (triangles by their first corner), so three.js
+   * skips the tiles outside the view and outside the shadow map. For the big merged layers (trunks,
+   * trim, props), where drawing everything costs more than the extra draw calls.
+   */
+  tiles(material, { size = TILE, ...opts } = {}) {
+    if (!this.pos.length) return null;
+    const byTile = new Map();
+    for (let i = 0; i < this.pos.length; i += 9) {
+      const key = `${Math.floor(this.pos[i] / size)},${Math.floor(this.pos[i + 2] / size)}`;
+      let t = byTile.get(key);
+      if (!t) byTile.set(key, (t = new GeoBuilder()));
+      const v = i / 3;
+      for (let k = 0; k < 9; k++) {
+        t.pos.push(this.pos[i + k]);
+        t.nrm.push(this.nrm[i + k]);
+        t.col.push(this.col[i + k]);
+      }
+      for (let k = 0; k < 6; k++) t.uv.push(this.uv[v * 2 + k]);
+    }
+    const group = new THREE.Group();
+    group.name = opts.name || '';
+    for (const t of byTile.values()) group.add(t.mesh(material, opts));
+    return group;
+  }
+}
+
+export const TILE = 160; // m
+
+export const NO_CORNER = 100; // added to the distance from an end of a wall that isn't an outer corner
+
+/**
+ * Where each vertex of some walls is on its wall, for paint that follows a building's shape (painterly.js):
+ * [m from the wall's one end, m from its other end, height of its top], a Float32Array for each builder.
+ * The builders hold the walls together, because one wall can be drawn in several pieces and materials:
+ * pieces that stand in the same plane and touch are one wall. Only a building's outer corners, where the
+ * next wall turns away, count as ends; at any other end the distance starts from NO_CORNER.
+ */
+export function wallSpans(builders) {
+  const planes = new Map();
+  builders.forEach(({ pos, nrm }, b) => {
+    for (let i = 0; i < pos.length; i += 9) {
+      if (Math.abs(nrm[i + 1]) > 0.2) continue; // not a wall
+      const l = Math.hypot(nrm[i], nrm[i + 2]), nx = nrm[i] / l, nz = nrm[i + 2] / l;
+      const d = pos[i] * nx + pos[i + 2] * nz;
+      const s = [0, 3, 6].map((k) => pos[i + k] * nz - pos[i + k + 2] * nx); // along the wall
+      const key = `${Math.round(nx * 500)},${Math.round(nz * 500)},${Math.round(d * 50)}`;
+      let plane = planes.get(key);
+      if (!plane) planes.set(key, (plane = { nx, nz, d, pieces: [] }));
+      plane.pieces.push({ b, i, s, s0: Math.min(...s), s1: Math.max(...s), top: Math.max(pos[i + 1], pos[i + 4], pos[i + 7]) });
+    }
+  });
+
+  const walls = [];
+  const ends = new Map(); // the walls that end at each corner
+  const cornerAt = ({ nx, nz, d }, s) => `${Math.round((nx * d + nz * s) * 20)},${Math.round((nz * d - nx * s) * 20)}`;
+  for (const plane of planes.values()) {
+    plane.pieces.sort((p, q) => p.s0 - q.s0);
+    let wall = null;
+    for (const p of plane.pieces) {
+      if (!wall || p.s0 > wall.s1 + 0.3) walls.push((wall = { ...plane, s0: p.s0, s1: p.s1, pieces: [] }));
+      wall.s1 = Math.max(wall.s1, p.s1);
+      wall.pieces.push(p);
+    }
+  }
+  for (const w of walls) for (const s of [w.s0, w.s1]) {
+    const key = cornerAt(w, s);
+    if (!ends.has(key)) ends.set(key, []);
+    ends.get(key).push(w);
+  }
+
+  const out = builders.map(({ pos }) => new Float32Array(pos.length).fill(NO_CORNER));
+  for (const w of walls) {
+    // `away`: +1 at the far end, -1 at the near one. 27 degrees or more is a corner; less is a curved wall.
+    const corner = (s, away) => ends.get(cornerAt(w, s)).some((o) => (o.nx * w.nz - o.nz * w.nx) * away > 0.45);
+    const near = corner(w.s0, -1) ? 0 : NO_CORNER, far = corner(w.s1, 1) ? 0 : NO_CORNER;
+    for (const p of w.pieces) {
+      // The top of whatever stands over most of this piece, so a low wing beside a tower has its own.
+      let top = p.top;
+      for (const q of w.pieces) {
+        if (q.s0 > p.s1) break;
+        if (q.top > top && Math.min(p.s1, q.s1) - Math.max(p.s0, q.s0) >= 0.5 * (p.s1 - p.s0)) top = q.top;
+      }
+      p.s.forEach((s, k) => out[p.b].set([s - w.s0 + near, w.s1 - s + far, top], p.i + k * 3));
+    }
+  }
+  return out;
 }
 
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -228,6 +316,17 @@ export function pointInRing(x, z, ring) {
   return inside;
 }
 
+/** Distance from (x, z) to the nearest edge of a ring. */
+export function edgeDistance(x, z, ring) {
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, az] = ring[j], dx = ring[i][0] - ax, dz = ring[i][1] - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)));
+    best = Math.min(best, Math.hypot(x - ax - t * dx, z - az - t * dz));
+  }
+  return best;
+}
+
 /**
  * Outward normals (pointing away from the building mass) for each edge i -> i+1.
  * For holes (courtyards) "outward" points into the courtyard.
@@ -244,19 +343,27 @@ export function edgeNormals(ring, isHole = false) {
 }
 
 /**
- * Moves every edge of a ring outward (d > 0) or inward (d < 0) along its normal.
+ * Moves every edge of a ring outward (d > 0) or inward (d < 0) along its normal; d can be a list, one per edge.
  * Returns null when the result folds over itself (edge flips or crossings).
  */
 export function offsetRing(ring, d, isHole = false) {
   const n = ring.length;
   const normals = edgeNormals(ring, isHole);
+  const by = (i) => (typeof d === 'number' ? d : d[i]);
   const out = [];
   for (let i = 0; i < n; i++) {
     const n1 = normals[(i + n - 1) % n];
     const n2 = normals[i];
-    const k = 1 + n1[0] * n2[0] + n1[1] * n2[1];
+    const c = n1[0] * n2[0] + n1[1] * n2[1];
+    const k = 1 + c;
     if (k < 0.15) return null; // spike: miter would shoot off
-    out.push([ring[i][0] + (d * (n1[0] + n2[0])) / k, ring[i][1] + (d * (n1[1] + n2[1])) / k]);
+    let d1 = by((i + n - 1) % n), d2 = by(i);
+    if (d1 !== d2 && c > 0.98) d1 = d2 = Math.max(d1, d2); // nearly one wall: it moves as one
+    if (d1 === d2) out.push([ring[i][0] + (d1 * (n1[0] + n2[0])) / k, ring[i][1] + (d1 * (n1[1] + n2[1])) / k]);
+    else {
+      const a = (d1 - c * d2) / (1 - c * c), b = (d2 - c * d1) / (1 - c * c);
+      out.push([ring[i][0] + a * n1[0] + b * n2[0], ring[i][1] + a * n1[1] + b * n2[1]]);
+    }
   }
   // Every edge must keep its direction...
   for (let i = 0; i < n; i++) {
@@ -274,6 +381,39 @@ export function offsetRing(ring, d, isHole = false) {
       }
   }
   return out;
+}
+
+/** A building's walls as [a, b, outward normal], from its outline and courtyards. */
+export function wallsOf(rings) {
+  return rings.flatMap((ring, i) => {
+    const normals = edgeNormals(ring, i > 0);
+    return ring.map((p, k) => [p, ring[(k + 1) % ring.length], normals[k]]);
+  });
+}
+
+/**
+ * Moves a part's ring out so that each edge clears, by `gap`, the walls it runs along of the outline the part is drawn
+ * over. The two follow the same real walls, but were simplified apart, so either can be the outer one.
+ */
+export function standProud(ring, walls, gap, isHole = false) {
+  const normals = edgeNormals(ring, isHole);
+  const by = ring.map((p, i) => {
+    const q = ring[(i + 1) % ring.length], n = normals[i];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    const t = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
+    let d = gap;
+    for (const [a, b, m] of walls) {
+      if (n[0] * m[0] + n[1] * m[1] < 0.998) continue; // faces another way
+      const [ua, ub] = [a, b].map((v) => (v[0] - p[0]) * t[0] + (v[1] - p[1]) * t[1]);
+      const [oa, ob] = [a, b].map((v) => (v[0] - p[0]) * n[0] + (v[1] - p[1]) * n[1]);
+      const lo = Math.max(0, Math.min(ua, ub)), hi = Math.min(len, Math.max(ua, ub));
+      if (hi - lo < 0.3) continue; // not side by side
+      const out = [lo, hi].map((u) => oa + ((ob - oa) * (u - ua)) / (ub - ua));
+      if (Math.max(...out.map(Math.abs)) < 0.5) d = Math.max(d, gap + Math.max(...out));
+    }
+    return d;
+  });
+  return offsetRing(ring, by, isHole) || offsetRing(ring, gap, isHole) || ring;
 }
 
 function segmentsCross(a, b, c, d) {
@@ -308,11 +448,4 @@ export function rng(seed) {
   };
 }
 
-export function hashString(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
+export { hashString } from '../osm/hash.js';

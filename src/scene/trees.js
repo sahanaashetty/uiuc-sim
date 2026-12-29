@@ -2,15 +2,17 @@
 // mesh), and leaf clusters drawn as camera-facing, alpha-tested cards (one
 // merged mesh per leaf texture). The same billboard trick runs in the shadow
 // pass, where the cards turn to face the sun, so crowns cast leafy shadows.
-// The painted render styles swap the cards for foliage blobs: a few soft, lumpy
-// clusters per crown (pines get stacked cones), instanced, swaying in the wind,
-// coloured from the style's palette by season and weather.
+// The painted render styles swap the cards: Life-sim for foliage blobs, a few soft,
+// lumpy clusters per crown, and Painterly for leafy crowns (crowns.js); in both, pines
+// get stacked cones. They sway in the wind and take their colours from the style's
+// palette by season and weather.
 
 import * as THREE from 'three';
 import { GeoBuilder, rng } from './geo.js';
 import { makeLeafTexture, makeBarkTexture, averageColor } from './textures.js';
 import { styleUniforms, stylizeMaterial, tintFor } from './styles.js';
 import { weatherUniforms } from './weather.js';
+import { buildCrowns } from './crowns.js';
 
 // Leaf colour multipliers per tint group (see TREE_FORMS / GENUS in process.js):
 // 0 maple, 1 oak (deep), 2 bright, 3 elm, 4 conifer, 5 ornamental.
@@ -198,11 +200,8 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
 
   const uniforms = { uTime: { value: 0 }, uBare: { value: 0 } };
   const barkMat = new THREE.MeshLambertMaterial({ map: makeBarkTexture(), vertexColors: true });
-  const woodMesh = wood.mesh(barkMat, { name: 'tree-wood' });
-  if (woodMesh) {
-    woodMesh.frustumCulled = false;
-    group.add(woodMesh);
-  }
+  const woodTiles = wood.tiles(barkMat, { name: 'tree-wood' });
+  if (woodTiles) group.add(woodTiles);
   let triangles = wood.triangles;
   const leafMats = {};
   const cardMeshes = [];
@@ -228,19 +227,21 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     triangles += cb.count * 2;
   }
 
-  // Foliage blobs are built the first time a painted style asks for them.
-  let blobMeshes = null;
-  const ensureBlobs = () => {
-    if (blobMeshes) return blobMeshes;
-    const ico = new THREE.IcosahedronGeometry(1, low ? 1 : 2);
-    const cone = new THREE.ConeGeometry(1, 1, low ? 8 : 12, 3).translate(0, 0.5, 0);
-    blobMeshes = [
-      ...(blobs.round.length ? blobLayer(blobs.round, ico, uniforms, 'tree-blobs') : []),
-      ...(blobs.cone.length ? blobLayer(blobs.cone, cone, uniforms, 'tree-cones') : []),
-    ];
-    for (const m of blobMeshes) group.add(m);
-    return blobMeshes;
+  // The painted styles' foliage is built the first time a style asks for it.
+  const blobMeshes = { round: null, cone: null };
+  let crowns = null;
+  const ensureBlobs = (kind) => {
+    if (blobMeshes[kind]) return;
+    const shape = kind === 'round' ? new THREE.IcosahedronGeometry(1, low ? 1 : 2) : new THREE.ConeGeometry(1, 1, low ? 8 : 12, 3).translate(0, 0.5, 0);
+    blobMeshes[kind] = blobs[kind].length ? blobLayer(blobs[kind], shape, uniforms, kind === 'round' ? 'tree-blobs' : 'tree-cones') : [];
+    for (const m of blobMeshes[kind]) group.add(m);
   };
+  const ensureCrowns = () => {
+    if (crowns || !blobs.round.length) return;
+    crowns = buildCrowns(blobs.round, uniforms.uTime, { antialias });
+    group.add(crowns.group);
+  };
+  const shownBlobs = () => [...(foliage === 'blobs' ? blobMeshes.round || [] : []), ...(foliage !== 'cards' ? blobMeshes.cone || [] : [])];
   const barkBase = new THREE.Color(BARK).multiply(averageColor(barkMat.map.image));
   let foliage = 'cards';
   let palette = null;
@@ -248,12 +249,12 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
 
   /** Colours every blob from the palette: by tint group, season (spring, fall) and weather (rain darkens). */
   const paintBlobs = () => {
-    if (!blobMeshes || !palette) return;
+    if (foliage === 'cards' || !palette) return;
     const { season = 'summer', rain = false, snow = false } = conditions;
     const C = new THREE.Color();
     const wet = new THREE.Color(palette.rainFoliage);
     const frac = (v) => v - Math.floor(v);
-    for (const mesh of blobMeshes) {
+    for (const mesh of shownBlobs()) {
       const rec = mesh.userData.records;
       for (let i = 0; i < mesh.count; i++) {
         const o = i * 9;
@@ -274,31 +275,44 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     }
     uniforms.uBare.value = palette.bareInSnow && snow ? 1 : 0;
   };
+  const paintFoliage = () => {
+    paintBlobs();
+    if (!crowns) return;
+    const { season = 'summer', snow = false } = conditions;
+    crowns.group.visible = foliage === 'crowns' && !(palette?.bareInSnow && snow);
+    if (foliage === 'crowns') crowns.paint(season);
+  };
 
   return {
     group,
     circles,
     triangles,
-    update(t) {
+    update(t, camera) {
       uniforms.uTime.value = t;
+      if (crowns?.group.visible && camera) crowns.update(camera);
     },
-    /** 'cards' (detailed leaf clusters, Realistic) or 'blobs' (the painted styles). */
+    /** 'cards' (detailed leaf clusters, Realistic), 'blobs' (Life-sim) or 'crowns' (Painterly's leafy crowns). */
     setFoliage(mode) {
-      foliage = mode === 'blobs' && (blobs.round.length || blobs.cone.length) ? 'blobs' : 'cards';
-      if (foliage === 'blobs') ensureBlobs();
+      foliage = mode !== 'cards' && (blobs.round.length || blobs.cone.length) ? mode : 'cards';
+      if (foliage === 'blobs') ensureBlobs('round');
+      if (foliage === 'crowns') ensureCrowns();
+      if (foliage !== 'cards') ensureBlobs('cone');
       for (const m of cardMeshes) m.visible = foliage === 'cards';
-      for (const m of blobMeshes || []) m.visible = foliage === 'blobs';
-      paintBlobs();
+      const shown = shownBlobs();
+      for (const m of [...(blobMeshes.round || []), ...(blobMeshes.cone || [])]) m.visible = shown.includes(m);
+      paintFoliage();
     },
     /** A style's palette (styles.js) or null, and { season, rain, snow } for the blob colours. */
     setPalette(p, cond = {}) {
       palette = p || null;
       conditions = cond;
       barkMat.color.copy(tintFor(palette?.bark, barkBase));
-      paintBlobs();
+      paintFoliage();
     },
-    get blobTriangles() {
-      return (blobMeshes || []).reduce((s, m) => s + m.count * (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count) / 3, 0);
+    /** Triangles of the painted styles' foliage on show. */
+    get foliageTriangles() {
+      const drawn = shownBlobs().reduce((s, m) => s + (m.count * (m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count)) / 3, 0);
+      return drawn + (crowns?.group.visible ? crowns.triangles : 0);
     },
     /** Switches leaf clusters between 'detailed' leaves and 'clean' round puffs. */
     setLook(next) {

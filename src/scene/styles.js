@@ -18,15 +18,16 @@
 
 import * as THREE from 'three';
 import { weatherUniforms, WEATHER_GLSL } from './weather.js';
+import { paintUniforms, PAINT_GLSL, MASONRY_GLSL, LIT_GLASS } from './painterly.js';
 
 // Colour targets per surface (sRGB). Each module tints its realistic colours onto these, so
 // per-building variation survives. Foliage colours are by tint group (trees.js): maple, oak,
 // bright, elm, conifer, ornamental.
 const PAINTERLY = {
-  grass: '#9fd46a', asphalt: '#7d8597', path: '#f2e6c6', pavers: '#c98a6c', curb: '#e8dcc0',
-  brick: '#a8705a', stone: '#f2e6c6', buff: '#ecd7a6', concrete: '#e4d8c0', glass: '#8fc6d2',
-  roof: '#6b7fa8', roofFlat: '#c2b8a6', roofMetal: '#5e8c86', trim: '#f4ead0', bark: '#6e5a4e',
-  windows: '#ffd58a', lampPool: '#ffc46b',
+  grass: '#9fd46a', asphalt: '#7d8597', path: '#e9d9b4', pavers: '#c98a6c', curb: '#e8dcc0',
+  brick: '#c27f66', stone: '#f4e9d0', buff: '#ecd7a6', concrete: '#e4d8c0', glass: '#8fc6d2',
+  roof: '#6f8fb0', roofFlat: '#c2b8a6', roofMetal: '#5e8c86', trim: '#f4ead0', bark: '#6e5a4e',
+  windows: '#ffd58a', lampPool: '#ffc46b', lamplight: true, // lamps light what is around them (painterly.js)
   foliage: ['#7dbe5a', '#5fa352', '#9fd46a', '#74b85c', '#2f5e58', '#8bc968'],
   rainFoliage: '#4e8a62',
   fall: ['#e89a3c', '#d2553a', '#f2c14e'],
@@ -73,7 +74,7 @@ export const STYLES = {
     key: '2',
     label: 'Painterly',
     textures: 'clean',
-    foliage: 'blobs',
+    foliage: 'crowns',
     grass: true,
     planters: false,
     precip: 'fine',
@@ -87,8 +88,9 @@ export const STYLES = {
     post: {
       outline: 0, ink: [1, 1, 1], inkFar: 1,
       rim: 0.9, rimColor: [1, 0.8, 0.5],
-      saturation: 1.08, contrast: 1, gain: [1, 1, 1], vignette: 0.12, tilt: 0,
-      bloom: 0.55, bloomFrom: 0.5, ao: 0, cavity: 0, lift: 0,
+      saturation: 1.06, contrast: 1.04, gain: [1, 1, 1], vignette: 0.14, tilt: 0,
+      bloom: 0.4, bloomFrom: 0.72, glow: [3, 5, 0.6, 3], // a tighter glow, capped so the sun's disc can't flood it
+      ao: 0.7, aoReach: 1.2, cavity: 0.55, lift: 0, // a short reach: a column casts no second outline on the ceiling behind it
     },
     palette: PAINTERLY,
   },
@@ -185,6 +187,8 @@ export const styleUniforms = {
   uBrush: { value: 0 }, // low-frequency colour variation, so surfaces look brushed
   uAerial: { value: 0 }, // distance takes saturation out and pulls colours toward the sky
   uSheen: { value: 0 }, // sky reflected in roofs seen at a grazing angle (buildings.js); Realistic only
+  uSkyZenith: { value: new THREE.Color(0.1, 0.24, 0.6) }, // the sky overhead and the sun's direction, for reflections in glass (sky.js)
+  uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
   uStyleNoise: { value: null }, // tiling noise for the brush (set once by main.js)
 };
 
@@ -209,6 +213,8 @@ ${THREE.ShaderChunk.lights_lambert_pars_fragment.replace(
 		float sun = max( dot( uSunRef, vec3( 1.0 ) ), 1e-4 );
 		float shadow = saturate( dot( directLight.color, vec3( 1.0 ) ) / sun ); // 1 in sunlight, 0 in shadow
 		float lit = smoothstep( uToonEdges.x - uToonEdges.z, uToonEdges.x + uToonEdges.z, nl ) * smoothstep( 0.25, 0.75, shadow );
+		// Drifting cloud shadows.
+		lit *= 1.0 - 0.85 * uCloudShadow * smoothstep( 0.55, 0.61, texture2D( uStyleNoise, vStyleW.xz * 0.0031 + uCloudOff ).r );
 		float full = smoothstep( uToonEdges.y - uToonEdges.z, uToonEdges.y + uToonEdges.z, nl );
 		irradiance = uSunRef * lit * mix( uToonMid, 1.0, full );
 	}`,
@@ -220,6 +226,12 @@ if (!STYLED_LAMBERT) console.warn('styles: three.js Lambert shader changed; band
 const WEATHER_SURFACE = `
 	{
 		vec3 worldUp = inverseTransformDirection( normal, viewMatrix );
+		if ( uPaint > 0.5 ) {
+			// Walls: green light bounced off the lawn low down, cooler and paler higher up, and never dead in shade.
+			float wall = 1.0 - smoothstep( 0.2, 0.6, abs( worldUp.y ) );
+			vec3 g = mix( vec3( 1.02, 1.12, 0.86 ), vec3( 1.1, 1.05, 1.08 ), smoothstep( 0.0, 11.0, vStyleW.y ) );
+			diffuseColor.rgb *= mix( vec3( 1.0 ), g * 1.12, wall );
+		}
 		diffuseColor.rgb *= 1.0 - 0.12 * uWet;
 		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.9, 0.92, 0.95 ), uSnowCover * smoothstep( 0.5, 0.85, worldUp.y ) );
 	}`;
@@ -243,6 +255,14 @@ const BRUSH = `
 		diffuseColor.rgb *= mix( vec3( 1.0 ), mix( vec3( 1.05, 1.0, 0.93 ), vec3( 0.94, 1.0, 1.06 ), b1 ), uBrush * 0.7 );
 	}`;
 
+// Lamps light the walls, trees and lawns around them (Painterly at night). LAMP_ON: the colour they fall
+// on, for a material whose own colour has the moon's shadows in it (ground.js).
+const LAMPLIGHT = `
+	#ifndef LAMP_ON
+		#define LAMP_ON diffuseColor.rgb
+	#endif
+	if ( uLampGrid.w > 0.5 ) outgoingLight += LAMP_ON * lampLight( vStyleW, inverseTransformDirection( normal, viewMatrix ), 0.1 );`;
+
 // three's fog, plus aerial perspective: with distance, colours lose saturation and drift toward the sky.
 const AERIAL_FOG = `
 #ifdef USE_FOG
@@ -257,11 +277,18 @@ const AERIAL_FOG = `
 		gl_FragColor.rgb = mix( gl_FragColor.rgb, mix( vec3( lum ), fogColor, 0.4 ), aer * 0.6 );
 	}
 	gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+	if ( uPaint > 0.5 ) {
+		// One broken pixel (not a number, or far too bright) would spread into a glowing square.
+		float sum = dot( gl_FragColor.rgb, vec3( 1.0 ) );
+		if ( ! ( sum >= 0.0 && sum < 30.0 ) ) gl_FragColor.rgb = fogColor;
+	}
 #endif`;
 
 /**
  * Gives a Lambert material the style and weather uniforms, keeping any shader patch it already has.
- * Materials that draw their own weather (the painted ground) set `userData.noSnow`.
+ * Materials that draw their own weather (the painted ground) set `userData.noSnow`; walls of brick, stone
+ * and concrete, whose geometry has a `wall` attribute (geo.js wallSpans), set `userData.masonry`; what has
+ * windows that light up at night sets `userData.litGlass` to one of LIT_GLASS (painterly.js).
  */
 export function stylizeMaterial(mat) {
   if (!mat?.isMeshLambertMaterial || mat.userData.styled || !STYLED_LAMBERT) return mat;
@@ -269,20 +296,29 @@ export function stylizeMaterial(mat) {
   const prev = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey();
   const ownWeather = !!mat.userData.noSnow;
+  const masonry = !!mat.userData.masonry;
   mat.onBeforeCompile = function (shader, renderer) {
     prev.call(this, shader, renderer);
-    Object.assign(shader.uniforms, styleUniforms, weatherUniforms);
+    Object.assign(shader.uniforms, styleUniforms, weatherUniforms, paintUniforms);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vStyleW;')
       .replace('#include <project_vertex>', `#include <project_vertex>${STYLE_VERTEX}`);
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${WEATHER_GLSL}\nvarying vec3 vStyleW;\nuniform float uBrush;\nuniform float uAerial;\nuniform sampler2D uStyleNoise;`)
+      .replace('#include <common>', `#include <common>\n${WEATHER_GLSL}\n${PAINT_GLSL}\nvarying vec3 vStyleW;\nuniform float uBrush;\nuniform float uAerial;\nuniform sampler2D uStyleNoise;`)
       .replace('#include <lights_lambert_pars_fragment>', STYLED_LAMBERT)
-      .replace('#include <color_fragment>', `#include <color_fragment>${BRUSH}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>${BRUSH}${masonry ? MASONRY_GLSL : ''}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${LIT_GLASS[mat.userData.litGlass] || ''}`)
+      .replace('#include <envmap_fragment>', `${LAMPLIGHT}\n#include <envmap_fragment>`)
       .replace('#include <fog_fragment>', AERIAL_FOG);
+    if (masonry) {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute vec3 wall;\nvarying vec4 vWall;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n\tvWall = vec4( wall, dot( position.xz, vec2( normal.z + 0.37 * normal.x, 0.37 * normal.z - normal.x ) ) );');
+      shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vWall;');
+    }
     if (!ownWeather) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${WEATHER_SURFACE}`);
   };
-  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}`;
+  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}${masonry ? '|masonry' : ''}${mat.userData.litGlass ? `|${mat.userData.litGlass}` : ''}`;
   return mat;
 }
 
