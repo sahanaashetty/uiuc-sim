@@ -547,7 +547,7 @@ function addBuilding(b, B, passages = []) {
   const top = b.h;
   let wallTop = look.wallTop ?? (b.roofOnly ? min : b.hTag || b.roofH || b.eave || shape === 'vault' ? top - roofH : top);
   if (openVault) wallTop = min;
-  else if (!b.roofOnly && wallTop < min + 1) wallTop = Math.min(Math.max(top, min + 1), min + 1);
+  else if (!b.roofOnly && !look.thin && wallTop < min + 1) wallTop = Math.min(Math.max(top, min + 1), min + 1);
 
   const wallH = wallTop - min;
   const flatRoof = shape === 'flat' || shape === 'skillion';

@@ -233,3 +233,12 @@ vec3 lawnColor( sampler2D nz, vec2 w ) {
 	col = mix( col, uLawnColors[ 2 ], 0.9 * smoothstep( 0.47, 0.6, 1.0 - a * 0.55 - b * 0.45 + e ) );
 	return col * ( 0.94 + 0.24 * ( c - 0.25 ) );
 }`;
+
+/** GLSL: snowDrift(noise, xz), the height (0 to 1) of snow the wind has combed into long low drifts. */
+export const DRIFT_GLSL = /* glsl */ `
+uniform vec3 uSunD;
+float snowDrift( sampler2D nz, vec2 w ) {
+	vec2 p = vec2( 0.87 * w.x + 0.5 * w.y, 0.87 * w.y - 0.5 * w.x ); // the wind blows along x
+	p.y += 3.0 * ( textureLod( nz, p * 0.004, 0.0 ).r - 0.5 );
+	return 0.6 * textureLod( nz, p * vec2( 0.006, 0.019 ), 0.0 ).r + 0.3 * textureLod( nz, p * vec2( 0.019, 0.061 ) + 0.4, 0.0 ).r + 0.1 * textureLod( nz, p * vec2( 0.07, 0.2 ) + 0.7, 0.0 ).r;
+}`;

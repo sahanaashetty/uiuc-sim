@@ -11,13 +11,13 @@ export class BuildingLabel {
     this.ray = new THREE.Raycaster();
     this.ray.far = MAX_DIST;
     this.mouse = null; // NDC of the hovered point when the pointer isn't locked
-    this.target = null; // { mesh, buildingAt, buildings }
+    this.target = null; // { mesh, buildingAt, buildings, heights }
     this.lastCheck = 0;
     this.current = -1;
   }
 
-  setTarget(mesh, buildingAt, buildings) {
-    this.target = mesh ? { mesh, buildingAt, buildings } : null;
+  setTarget(mesh, buildingAt, buildings, heights) {
+    this.target = mesh ? { mesh, buildingAt, buildings, heights } : null;
     this.current = -1;
     this.show(null);
   }
@@ -34,16 +34,16 @@ export class BuildingLabel {
     const idx = hit ? this.target.buildingAt(hit.faceIndex) : -1;
     this.current = idx;
     const b = idx >= 0 ? this.target.buildings[idx] : null;
-    this.show(b && b.name ? b : null, hit?.distance);
+    this.show(b && b.name ? b : null, this.target.heights[idx], hit?.distance);
   }
 
-  show(b, dist) {
+  show(b, height, dist) {
     if (!b) {
       this.el.hidden = true;
       return;
     }
     this.el.hidden = false;
     this.el.querySelector('.name').textContent = b.name;
-    this.el.querySelector('.meta').textContent = `${Math.round(b.h)} m tall${dist ? ` · ${Math.round(dist)} m away` : ''}`;
+    this.el.querySelector('.meta').textContent = `${Math.round(height)} m tall${dist ? `, ${Math.round(dist)} m away` : ''}`;
   }
 }

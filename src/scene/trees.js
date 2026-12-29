@@ -13,6 +13,7 @@ import { makeLeafTexture, makeBarkTexture, averageColor } from './textures.js';
 import { styleUniforms, stylizeMaterial, tintFor } from './styles.js';
 import { weatherUniforms } from './weather.js';
 import { buildCrowns } from './crowns.js';
+import { buildBranches } from './branches.js';
 
 // Leaf colour multipliers per tint group (see TREE_FORMS / GENUS in process.js):
 // 0 maple, 1 oak (deep), 2 bright, 3 elm, 4 conifer, 5 ornamental.
@@ -177,7 +178,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   const group = new THREE.Group();
   group.name = 'trees';
   const circles = [];
-  if (!trees.length) return { group, circles, triangles: 0, update() {} };
+  if (!trees.length) return { group, circles, triangles: 0, foliageTriangles: 0, update() {}, setFoliage() {}, setPalette() {}, setLook() {} };
 
   const many = trees.length > 2500;
   const low = quality !== 'high';
@@ -185,6 +186,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   const leaves = { broad: new CardBuilder(), needle: new CardBuilder() };
   const sides = { trunk: low ? 5 : 7, limb: low ? 4 : 5 };
   const blobs = { round: [], cone: [] }; // foliage blob records for the painted styles
+  const bare = []; // broadleaf trees and their main limbs, for branches.js
 
   for (const t of trees) {
     const [x, z, form = 0, h = 12, r = 4, tint = 0] = t;
@@ -195,7 +197,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     const bark = new THREE.Color(BARK).multiplyScalar(0.8 + R() * 0.35);
     const leaf = new THREE.Color(TINTS[tint] || TINTS[0]).multiplyScalar(0.88 + R() * 0.24);
     if (f.shape === 'cone') addConifer(wood, leaves.needle, x, z, h, r, rt, bark, leaf, R, sides, low, blobs.cone, tint);
-    else addBroadleaf(wood, leaves.broad, x, z, h, r, rt, f, bark, leaf, R, sides, low || many, blobs.round, tint);
+    else addBroadleaf(wood, leaves.broad, x, z, h, r, rt, f, bark, leaf, R, sides, low || many, blobs.round, tint, bare);
   }
 
   const uniforms = { uTime: { value: 0 }, uBare: { value: 0 } };
@@ -236,6 +238,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     blobMeshes[kind] = blobs[kind].length ? blobLayer(blobs[kind], shape, uniforms, kind === 'round' ? 'tree-blobs' : 'tree-cones') : [];
     for (const m of blobMeshes[kind]) group.add(m);
   };
+  let branches = null;
   const ensureCrowns = () => {
     if (crowns || !blobs.round.length) return;
     crowns = buildCrowns(blobs.round, uniforms.uTime, { antialias });
@@ -279,7 +282,13 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     paintBlobs();
     if (!crowns) return;
     const { season = 'summer', snow = false } = conditions;
-    crowns.group.visible = foliage === 'crowns' && !(palette?.bareInSnow && snow);
+    const leafless = !!palette?.bareInSnow && snow;
+    crowns.group.visible = foliage === 'crowns' && !leafless;
+    if (foliage === 'crowns' && leafless && !branches) {
+      branches = buildBranches(bare, uniforms.uTime);
+      group.add(branches.group);
+    }
+    if (branches) branches.group.visible = foliage === 'crowns' && leafless;
     if (foliage === 'crowns') crowns.paint(season);
   };
 
@@ -290,6 +299,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
     update(t, camera) {
       uniforms.uTime.value = t;
       if (crowns?.group.visible && camera) crowns.update(camera);
+      if (branches?.group.visible && camera) branches.update(camera);
     },
     /** 'cards' (detailed leaf clusters, Realistic), 'blobs' (Life-sim) or 'crowns' (Painterly's leafy crowns). */
     setFoliage(mode) {
@@ -327,7 +337,7 @@ export function buildTrees(trees, { quality = 'high', antialias = true, look = '
   };
 }
 
-function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simple, blobs = [], tint = 0) {
+function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simple, blobs = [], tint = 0, bare = []) {
   const crownBase = h * f.base;
   const hh = ((h - crownBase) / 2) * (f.tall || 1) * (f.flat || 1);
   const cy = h - hh; // crown centre height
@@ -335,10 +345,12 @@ function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simp
   const lean = [(R() - 0.5) * 0.06 * h, (R() - 0.5) * 0.06 * h];
   const top = [x + lean[0] * 0.5, trunkTop, z + lean[1] * 0.5];
   const vLen = 1.6;
+  const frame = { x: x + lean[0], y: cy, z: z + lean[1], r, hh, seed: Math.round(x * 19349663) ^ Math.round(z * 73856093), limbs: [] };
+  bare.push(frame);
 
   // Trunk with a root flare.
   if (!simple) wood.tube([x, 0, z], [x, 0.45, z], rt * 1.35, rt, sides.trunk, bark, { vLen });
-  wood.tube([x, simple ? 0 : 0.45, z], top, rt, rt * 0.72, sides.trunk, bark, { vLen, v0: 0.3 });
+  wood.tube([x, simple ? 0 : 0.35, z], top, rt, rt * 0.72, sides.trunk, bark, { vLen, v0: 0.3 });
 
   // Main limbs spreading into the crown, each with a side branch.
   const limbs = f.limbs + (r > 5 ? 1 : 0);
@@ -350,6 +362,7 @@ function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simp
     const start = [top[0], top[1] - k * 0.25 * rt * 4, top[2]];
     const end = [x + lean[0] + Math.cos(a) * reach, cy + rise, z + lean[1] + Math.sin(a) * reach];
     wood.tube(start, end, rt * 0.55, rt * 0.18, sides.limb, bark, { vLen });
+    frame.limbs.push([start, end, rt * 0.55, rt * 0.18]);
     if (!simple && r > 2.5) {
       const mid = [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2, (start[2] + end[2]) / 2];
       const b2 = a + (R() < 0.5 ? -1 : 1) * (0.6 + R() * 0.5);
@@ -357,7 +370,11 @@ function addBroadleaf(wood, cards, x, z, h, r, rt, f, bark, leaf, R, sides, simp
       wood.tube(mid, tip, rt * 0.28, rt * 0.08, 4, bark, { vLen });
     }
   }
-  if (f.shape !== 'vase') wood.tube(top, [x + lean[0], cy + hh * 0.45, z + lean[1]], rt * 0.5, rt * 0.12, sides.limb, bark, { vLen });
+  if (f.shape !== 'vase') {
+    const leader = [x + lean[0], cy + hh * 0.45, z + lean[1]];
+    wood.tube(top, leader, rt * 0.5, rt * 0.12, sides.limb, bark, { vLen });
+    frame.limbs.push([top, leader, rt * 0.5, rt * 0.12]);
+  }
 
   // Leaf clusters, spread over the crown's outer shell plus a core card.
   const n = Math.max(5, Math.min(13, Math.round(4 + r * 1.15))) - (simple ? 2 : 0);

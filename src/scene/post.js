@@ -7,6 +7,8 @@
 //     there, positive in a crease and negative on a ridge;
 //   - a soft glow around bright areas (from the target's mipmaps, so it is nearly free),
 //     colour grading, a vignette and a tilt-shift blur, before tone mapping.
+// Light shafts are a pass of their own, at a quarter of the resolution: how much open sky lies
+// between each pixel and a low sun.
 // The ground and sky don't write depth, so they never get these effects themselves.
 // Realistic skips this pass and renders straight to the screen.
 
@@ -47,6 +49,8 @@ uniform float uCavity;   // ridge highlights and fine crease lines
 uniform float uProjScale; // pixels per metre at 1 m depth
 uniform mat4 uProjInv;
 uniform mat4 uCamWorld;
+uniform sampler2D tShafts;
+uniform vec3 uShafts;    // light shafts' colour and strength; black: none
 varying vec2 vUv;
 
 float viewZ(vec2 uv) {
@@ -130,6 +134,13 @@ void main() {
     float rim = sky * (1.0 - smoothstep(150.0, 450.0, 1.0 / iz));
     col = mix(col, col * 0.6 + uRimColor * 0.75, rim * uRim * 0.7);
   }
+  if (uShafts.r > 0.0) {
+    // Sunlit haze: it builds up with distance, and barely shows against the sky it comes from.
+    vec3 ray = rayDir(vUv);
+    float far = iz > 0.0 ? 1.0 / iz : ray.y < 0.0 ? uCamWorld[3].y / -ray.y : 1e4;
+    float haze = iz < 0.0 && ray.y > 0.0 ? 0.3 : 0.25 + 0.75 * (1.0 - exp(-far / 22.0));
+    col += uShafts * texture2D(tShafts, vUv).r * haze;
+  }
   if (uBloom > 0.0) {
     // Glow: blurry copies of the frame (mip levels), only where they are brighter than a threshold.
     vec3 glow = mix(min(textureLod(tColor, vUv, uGlow.x).rgb, uGlow.w), min(textureLod(tColor, vUv, uGlow.y).rgb, uGlow.w), uGlow.z);
@@ -145,6 +156,38 @@ void main() {
   c = mix(c, vec3(1.0), uLift * (0.3 + 0.7 * dot(c, vec3(0.299, 0.587, 0.114))));
   c *= mix(1.0, smoothstep(0.82, 0.22, length((vUv - 0.5) * vec2(1.0, 0.85))), uVignette);
   gl_FragColor = vec4(c, 1.0);
+}`;
+
+// Light shafts, in two rounds of 24 steps toward the sun, the second between the steps of the first.
+// Round one reads the frame's depth: open sky counts, more the nearer it is to the sun.
+const SHAFT_FRAGMENT = /* glsl */ `
+uniform sampler2D tDepth;
+uniform sampler2D tShafts;
+uniform float uRound;
+uniform vec2 uSun;       // the sun's place on the screen (it may be off it)
+uniform vec3 uSunD;
+uniform mat4 uProjInv;
+uniform mat4 uCamWorld;
+varying vec2 vUv;
+float light(vec2 uv) {
+  if (uRound > 0.5) return texture2D(tShafts, uv).r;
+  if (texture2D(tDepth, uv).x < 1.0) return 0.0;
+  vec4 p = uProjInv * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 d = normalize(mat3(uCamWorld) * (p.xyz / p.w));
+  float c = max(dot(d, uSunD), 0.0);
+  return d.y > 0.0 ? 0.35 * pow(c, 8.0) + 1.5 * pow(c, 60.0) : 0.0;
+}
+void main() {
+  vec2 way = (uSun - vUv) * 0.8;
+  way *= min(1.0, 0.75 / max(length(way), 1e-4));
+  vec2 one = way / (uRound > 0.5 ? 576.0 : 24.0);
+  float sum = 0.0, all = 0.0;
+  for (int i = 0; i < 24; i++) {
+    float w = uRound > 0.5 ? 1.0 : 1.0 - float(i) / 24.0; // down to nothing, or the last step would show as an edge
+    sum += light(clamp(vUv + one * float(i), 0.0, 1.0)) * w;
+    all += w;
+  }
+  gl_FragColor = vec4(vec3(sum / max(all, 1.0)), 1.0);
 }`;
 
 export class PostPass {
@@ -192,6 +235,25 @@ export class PostPass {
       new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: VERTEX, fragmentShader: FRAGMENT, depthTest: false, depthWrite: false }),
     );
     this.quad.frustumCulled = false;
+    const small = { type: THREE.HalfFloatType, depthBuffer: false };
+    this.shaftTargets = [new THREE.WebGLRenderTarget(1, 1, small), new THREE.WebGLRenderTarget(1, 1, small)];
+    this.uniforms.tShafts = { value: this.shaftTargets[1].texture };
+    this.uniforms.uShafts = { value: new THREE.Color(0, 0, 0) };
+    this.shaftUniforms = {
+      tDepth: this.uniforms.tDepth,
+      tShafts: { value: this.shaftTargets[0].texture },
+      uRound: { value: 0 },
+      uSun: { value: new THREE.Vector2() },
+      uSunD: { value: new THREE.Vector3(0, 1, 0) },
+      uProjInv: this.uniforms.uProjInv,
+      uCamWorld: this.uniforms.uCamWorld,
+    };
+    this.shaftQuad = new THREE.Mesh(
+      this.quad.geometry,
+      new THREE.ShaderMaterial({ uniforms: this.shaftUniforms, vertexShader: VERTEX, fragmentShader: SHAFT_FRAGMENT, depthTest: false, depthWrite: false }),
+    );
+    this.shaftQuad.frustumCulled = false;
+    this.shaftLight = { color: new THREE.Color(), strength: 0 };
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.tiltMax = 0;
     this.setSize();
@@ -227,9 +289,36 @@ export class PostPass {
     if (this.look) this.configure(this.look);
   }
 
+  /** The sun behind the light shafts: toward it, its colour, and how strong they are (0: none). */
+  setShafts(dir, color, strength) {
+    this.shaftUniforms.uSunD.value.copy(dir);
+    this.shaftLight.color.set(color);
+    this.shaftLight.strength = strength;
+  }
+
+  /** Draws the shafts for this view, if the sun is in front of it. */
+  renderShafts(camera) {
+    const { color, strength } = this.shaftLight;
+    const { uSun, uSunD, uRound } = this.shaftUniforms;
+    const p = this.sunAt || (this.sunAt = new THREE.Vector3());
+    const facing = camera.getWorldDirection(p).dot(uSunD.value);
+    const k = strength * THREE.MathUtils.smoothstep(facing, 0.5, 0.92);
+    this.uniforms.uShafts.value.copy(color).multiplyScalar(k);
+    if (k <= 0) return;
+    p.copy(uSunD.value).multiplyScalar(1000).add(camera.position).project(camera);
+    uSun.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5);
+    this.shaftTargets.forEach((target, i) => {
+      uRound.value = i;
+      this.shaftUniforms.tShafts.value = this.shaftTargets[1 - i].texture; // never the one being drawn
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.shaftQuad, this.camera);
+    });
+  }
+
   setSize() {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.target.setSize(size.x, size.y);
+    for (const t of this.shaftTargets) t.setSize(Math.max(1, Math.ceil(size.x / 4)), Math.max(1, Math.ceil(size.y / 4)));
     this.uniforms.uTexel.value.set(1 / size.x, 1 / size.y);
     // Lines about one CSS pixel wide on any screen.
     this.uniforms.uWidth.value = Math.max(1, this.renderer.getPixelRatio() * 0.85);
@@ -248,6 +337,7 @@ export class PostPass {
     u.uProjScale.value = camera.projectionMatrix.elements[5] * 0.5 * this.target.height;
     r.setRenderTarget(this.target);
     r.render(scene, camera);
+    this.renderShafts(camera);
     r.setRenderTarget(null);
     r.render(this.quad, this.camera);
   }
@@ -257,5 +347,7 @@ export class PostPass {
     this.depth.dispose();
     this.quad.geometry.dispose();
     this.quad.material.dispose();
+    this.shaftQuad.material.dispose();
+    for (const t of this.shaftTargets) t.dispose();
   }
 }

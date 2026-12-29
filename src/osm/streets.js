@@ -237,7 +237,7 @@ export function fillWall(wall, fill) {
 
 // One item every STEP metres along the curb. Trees fill in only where none is mapped.
 const STEP = 4.5;
-const PATTERN = ['banner', 'meter', 'tree', 'bike', 'planter', 'tree', 'meter', 'news', 'tree', 'meter', 'bin', 'tree'];
+const PATTERN = ['banner', 'meter', 'tree', 'bike', 'planter', 'tree', 'banner', 'news', 'tree', 'meter', 'bin', 'tree'];
 
 /**
  * Furnishes both curbs of a street. `street`: { within: [minX, minZ, maxX, maxZ] }, `runs` its road

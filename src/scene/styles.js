@@ -233,7 +233,15 @@ const WEATHER_SURFACE = `
 			diffuseColor.rgb *= mix( vec3( 1.0 ), g * 1.12, wall );
 		}
 		diffuseColor.rgb *= 1.0 - 0.12 * uWet;
-		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.9, 0.92, 0.95 ), uSnowCover * smoothstep( 0.5, 0.85, worldUp.y ) );
+		vec3 snowC = vec3( 0.9, 0.92, 0.95 );
+		float lies = smoothstep( 0.5, 0.85, worldUp.y );
+		if ( uPaint > 0.5 && uSnowCover > 0.0 ) {
+			// Painterly: thick on pitched roofs too, in soft patches of white and blue with ragged edges.
+			float patchy = texture2D( uStyleNoise, vStyleW.xz * 0.045 + vStyleW.y * 0.03 ).r;
+			lies = smoothstep( 0.3, 0.42, worldUp.y + 0.7 * ( patchy - 0.5 ) );
+			snowC = mix( vec3( 0.68, 0.79, 0.95 ), vec3( 0.97, 0.97, 0.98 ), smoothstep( 0.4, 0.58, patchy ) );
+		}
+		diffuseColor.rgb = mix( diffuseColor.rgb, snowC, uSnowCover * lies );
 	}`;
 
 const STYLE_VERTEX = `

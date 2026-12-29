@@ -10,7 +10,7 @@ import { BIKE_LANE_W, roadJunctions } from '../osm/streets.js';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms, tintFor } from './styles.js';
 import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
-import { paintUniforms, PAINT_GLSL, LAWN_GLSL } from './painterly.js';
+import { paintUniforms, PAINT_GLSL, LAWN_GLSL, DRIFT_GLSL } from './painterly.js';
 import { areaBounds, PROP_KINDS } from '../osm/process.js';
 
 export const GROUND_COLORS = {
@@ -27,11 +27,12 @@ export const GROUND_COLORS = {
   pavers: '#ad7b63',
   water: '#5f8fa6',
   road: '#56595c',
+  roadConcrete: '#a9a69d',
   service: '#696c6f',
   cycle: '#6f7275',
   path: '#cfc8b9',
   steps: '#c4bdae',
-  curb: '#c9c5ba',
+  curb: '#aeaa9e',
 };
 const PAVER_SURFACES = /paving_stones|sett|brick|cobblestone/;
 const MASK = { grass: '#000', pitch: '#000', shrub: '#000', wood: '#000', farmland: '#000', sand: '#000', dirt: '#000', parking: '#f00', paved: '#0f0', pavers: '#00f', water: '#0f0' };
@@ -49,7 +50,7 @@ function grainMaterial(kind, noise, opts = {}) {
       .replace('#include <common>', '#include <common>\nvarying vec2 vW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvW = (modelMatrix * vec4(transformed, 1.0)).xz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;\nuniform float uGrain;\n${WEATHER_GLSL}`)
+      .replace('#include <common>', `#include <common>\nvarying vec2 vW;\nuniform sampler2D uNoise;\nuniform float uGrain;\n${WEATHER_GLSL}\n${PAINT_GLSL}`)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -69,7 +70,8 @@ function grainMaterial(kind, noise, opts = {}) {
         diffuseColor.rgb *= 1.0 - 0.3 * uWet;
         // Plowed: wet slush and a light dusting, so roads and paths stay visible in snow.
         diffuseColor.rgb *= 1.0 - 0.15 * uSnowCover;
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.82, 0.86), uSnowCover * ${kind === 0 ? '0.12' : '0.28'} * (0.7 + 0.6 * nA));`,
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.82, 0.86), uSnowCover * ${kind === 0 ? '0.12' : '0.28'} * (0.7 + 0.6 * nA));
+        ${kind === 0 ? '' : '// Painterly: snow blown across the paths in soft tongues.\n        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.9, 0.98), uPaint * uSnowCover * (0.1 + 0.55 * smoothstep(0.44, 0.6, texture2D(uNoise, vec2(0.87 * vW.x + 0.5 * vW.y, 2.2 * (0.87 * vW.y - 0.5 * vW.x)) * 0.05).r)));'}`,
       )
       .replace('#include <opaque_fragment>', `${wetSheen('nA', '1.0')}\n#include <opaque_fragment>`);
   };
@@ -149,11 +151,12 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     Object.assign(shader.uniforms, uniforms);
     shader.uniforms.uPaint = paintUniforms.uPaint;
     shader.uniforms.uLawnColors = paintUniforms.uLawnColors;
+    shader.uniforms.uSunD = paintUniforms.uSunD;
     shader.uniforms.uLawnNoise = styleUniforms.uStyleNoise;
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform vec2 uSize;\nuniform vec2 uCenter;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\nuniform sampler2D uLawnNoise;\n${PAINT_GLSL}\n${LAWN_GLSL}\n${WEATHER_GLSL}`,
+        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform vec2 uSize;\nuniform vec2 uCenter;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\nuniform sampler2D uLawnNoise;\n${PAINT_GLSL}\n${LAWN_GLSL}\n${DRIFT_GLSL}\n${WEATHER_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
@@ -184,9 +187,21 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         diffuseColor.rgb *= 1.0 - 0.18 * uSnowCover * hard;
         float snowK = uSnowCover * drift * (1.0 - 0.75 * m.r) * (1.0 - 0.6 * m.g) * (1.0 - 0.6 * m.b);
         vec3 snowCol = mix(vec3(0.85, 0.88, 0.93), vec3(0.97, 0.98, 1.0), clamp(0.55 + 0.5 * (nB - 0.5) + 0.6 * (nC - 0.5), 0.0, 1.0));
+        if (uPaint > 0.5 && uSnowCover > 0.0) {
+          // Painterly: wind-combed drifts, white where they face the light and blue behind.
+          float here = snowDrift(uLawnNoise, w);
+          vec2 slope = vec2(snowDrift(uLawnNoise, w + vec2(0.5, 0.0)), snowDrift(uLawnNoise, w + vec2(0.0, 0.5))) - here;
+          float lit = 0.5 - 19.0 * dot(slope, normalize(uSunD.xz + 1e-4)) + 0.9 * (here - 0.5);
+          snowCol = mix(vec3(0.58, 0.71, 0.92), vec3(0.74, 0.84, 0.97), smoothstep(0.05, 0.36, lit));
+          snowCol = mix(snowCol, vec3(0.93, 0.95, 0.98), smoothstep(0.38, 0.64, lit));
+          snowCol = mix(snowCol, vec3(1.0, 0.99, 0.96), smoothstep(0.74, 0.96, lit));
+          snowK = mix(snowK, uSnowCover, 0.85 * (1.0 - hard)); // no lawn shows through
+        }
         diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, clamp(snowK, 0.0, 1.0));
         float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
         vec3 shadeK = mix(vec3(1.0), uShadeCol, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));
+        // Shadows on Painterly's snow are blue, and don't quite go under a grey sky.
+        if (uPaint > 0.5) shadeK = mix(shadeK, vec3(0.55, 0.7, 0.96), clamp(snowK, 0.0, 1.0) * 0.6 * (1.0 - texture2D(uShade, vMapUv).r) * mix(live, 1.0, uOvercast));
         diffuseColor.rgb *= shadeK;
         // The moon's baked shadows don't dim lamplight (styles.js).
         #define LAMP_ON ( diffuseColor.rgb / max( shadeK, vec3( 0.05 ) ) )`,
@@ -205,6 +220,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
   // Roads, paths and paint.
   const layers = {
     curb: [new GeoBuilder(), grainMaterial(1, noise), -260],
+    slab: [new GeoBuilder(), grainMaterial(1, noise), -255], // concrete roads, under the asphalt of the streets that cross them
     asphalt: [new GeoBuilder(), grainMaterial(0, noise), -250],
     concrete: [new GeoBuilder(), grainMaterial(1, noise), -240],
     pavers: [new GeoBuilder(), grainMaterial(2, noise), -235],
@@ -227,7 +243,8 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     if (l.kind === 'crossing') continue;
     if (l.kind === 'road' || l.kind === 'service') {
       if (l.kind === 'road') strip(layers.curb[0], pts, l.w + 0.7, colors.curb);
-      strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
+      if (l.kind === 'road' && /concrete/.test(l.surface || '')) strip(layers.slab[0], pts, l.w, colors.roadConcrete);
+      else strip(layers.asphalt[0], pts, l.w, l.kind === 'road' ? colors.road : colors.service);
       continue;
     }
     const surf = l.surface || '';
@@ -250,7 +267,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     if (name === 'joints') jointTiles = mesh.children;
   }
   // Palette tints for the road and path layers, from their realistic colours.
-  const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
+  const lineBase = { asphalt: ['asphalt', colors.road], concrete: ['path', colors.path], slab: ['path', colors.path], curb: ['curb', colors.curb], pavers: ['pavers', colors.pavers] };
   const farBase = colors.base.clone();
   let sunKey = sunDir ? sunDir.toArray().join() : '';
   let lawnCanvas = null;
@@ -903,7 +920,8 @@ function paintLawn(area, G, mask, openings) {
     if ((b.min || 0) > 0.5) continue;
     g.beginPath();
     ring(b.outer);
-    g.fill();
+    for (const h of b.holes || []) ring(h); // courtyards have lawns too
+    g.fill('evenodd');
     g.stroke();
   }
   for (const o of openings) {

@@ -192,7 +192,7 @@ export function buildingHeights(tags, override, measured = null) {
 // for standing seam), parapet (false: flat roof flush with the wall top, for stacked parts), and
 // facade: a recipe for the walls floor by floor (window spacing, masonry, each floor's windows; see
 // textures.js), drawn as the building's own texture.
-const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'vault', 'features', 'sides', 'courtyard', 'roofMaterial', 'parapet', 'facade'];
+const LOOK_KEYS = ['wall', 'tint', 'trim', 'plinth', 'plinthColor', 'base', 'belts', 'quoins', 'eave', 'cornice', 'floors', 'wallTop', 'roof', 'roofH', 'run', 'roofColor', 'roofSimplify', 'dormers', 'chimneys', 'dome', 'vault', 'features', 'sides', 'courtyard', 'roofMaterial', 'parapet', 'thin', 'facade'];
 
 /** The look for one building: place-wide defaults for its type, then its own override. */
 function lookFor(override, typeDefault, tags) {
@@ -607,6 +607,7 @@ export function processOverpass(raw, opts) {
       const group = el.type === 'way' ? groupOf.get(el.id)?.tags.name : null;
       const label = override?.name || tags.name || group || (tags['addr:housenumber'] && tags['addr:street'] ? `${tags['addr:housenumber']} ${tags['addr:street']}` : null);
       if (label) b.name = label;
+      if (!isPart && (tags.wikidata || tags.wikipedia)) b.known = 1; // well known, so named first on the map
       if (override?.doors === false) doorless.add(b);
       if (!isPart && tags.building !== 'yes') b.use = tags.building;
       const mat = override?.material || tags['building:material'] || tags['building:facade:material'];
@@ -647,7 +648,7 @@ export function processOverpass(raw, opts) {
     if (added && tiers) {
       const { features, chimneys, dormers, base, ...look } = added.look || {}; // those belong to the base
       tiers.forEach((t, i) => {
-        const p = { id: `${added.id}#t${i + 1}`, seed: added.id, h: t.h, min: Math.max(0, r1(measured.base - 0.3)), outer: t.outer };
+        const p = { id: `${added.id}#t${i + 1}`, seed: added.id, tier: 1, h: t.h, min: Math.max(0, r1(measured.base - 0.3)), outer: t.outer };
         for (const k of ['use', 'mat', 'col']) if (added[k] != null) p[k] = added[k];
         if (Object.keys(look).length) p.look = look;
         parts.push(p);
@@ -768,6 +769,7 @@ export function processOverpass(raw, opts) {
         if (s.holes.length) a.holes = s.holes.map(flat);
         if (tags.surface) a.surface = tags.surface;
         if (ak === 'water' && tags.water) a.water = tags.water;
+        if (tags.name && /^(grass|pitch|wood|shrub)$/.test(ak)) a.name = tags.name; // quads, parks and fields, for the map
         areas.push(a);
         if (ak === 'wood') scatterTrees(s, trees, nearPt, r1);
       }
@@ -797,6 +799,7 @@ export function processOverpass(raw, opts) {
       }
       if (tags.surface) line.surface = tags.surface;
       if (tags.bridge && tags.bridge !== 'no') line.bridge = 1;
+      if (tags.name && (lk.kind === 'road' || tags.highway === 'pedestrian')) line.name = tags.name; // street names, for the map
       lines.push(line);
       if (tags.name) lineNames.set(line, tags.name);
     }
@@ -963,9 +966,11 @@ function linkParts(buildings, parts) {
         delete p.mat;
       }
       for (const k of ['use', 'mat', 'col']) if (p[k] == null && parent[k] != null) p[k] = parent[k];
-      coverage.set(parent, (coverage.get(parent) || 0) + Math.abs(polyAreaFlat(p.outer)));
+      // A measured upper block stands on its outline, so it never hides it, however much it covers.
+      if (!p.tier) coverage.set(parent, (coverage.get(parent) || 0) + Math.abs(polyAreaFlat(p.outer)));
       p.parent = parent;
     }
+    delete p.tier;
     keep.push(p);
   }
   for (const [b, covered] of coverage) if (covered >= 0.8 * Math.abs(polyAreaFlat(b.outer))) b.hasParts = 1;

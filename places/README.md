@@ -13,7 +13,7 @@ On this page: [Add a place](#add-a-place) · [Fill gaps in the map](#fill-gaps-i
 2. Optionally add `defaults` (a look for every building of an OSM `building=*` type) and `overrides` (looks for single buildings, [below](#change-a-building)).
 3. Run `node scripts/bake.mjs places/<id>.json`. It downloads the map data and writes `public/data/<id>.json`. `--save-raw <file>` keeps the download, and `--raw <file>` bakes from it without asking the servers again.
 4. In Champaign County, run `node scripts/heights.mjs places/<id>.json --raw <file>` before the bake to measure building heights from LiDAR.
-5. Add the place to `PRELOADED` in [src/data/source.js](../src/data/source.js) and a button in [index.html](../index.html).
+5. Add the place to `PRELOADED` in [src/data/source.js](../src/data/source.js). You can then find it by name in the search box, or open it with `#place=<id>` at the end of the address.
 
 To see which plain-looking buildings matter most, list walking `routes` (`{ "name", "pts": [[x, z], …] }`) and run `node scripts/visibility.mjs places/<id>.json`. It ranks them by how much of the view they fill.
 
@@ -66,8 +66,9 @@ And these set its look. An override beats a mapped `building:material` tag, whic
 | `roofColor`, `roofMaterial`, `roofSimplify` | Roof color or material (`slate`, `grey-slate`, `green-slate`, `red-tile`, `copper` or hex), `metal` for a standing-seam roof, and how much to straighten small jogs in the outline first |
 | `vault` | With `"roof": "vault"`: `rise`, `ribs` (their spacing), `endWalls` (`gable`, `hip` or `open` for a canopy), `endWindow` (`inset`, `sill`, `depth`, `bays`), `overhang`, `across`, and colors. Fits outlines close to a rectangle |
 | `parapet` | `false` for walls that stop flush, with no parapet |
+| `thin` | `true` for an open roof whose edge is as thin as `height` minus `min` (otherwise it is at least 1 m deep) |
 | `dormers`, `chimneys`, `dome` | Dormers `{ "spacing", "w", "h", "align" }` (`align` puts one over each whole bay); chimneys `{ "count" }` or `{ "at": [[x, z], …], "w", "d", "h", "pots" }` (`"pots": 0` for a brick penthouse); dome `{ "ribs", "ring", "lantern" }` |
-| `features` | A list of `portico`, `tower`, `turret`, `cupola`, `gable`, `arch`, `chimneys`, `lunette`, `arcade`, `skylight`, `posts`, `pylons`, `band`, `portal` (a steel frame round an entrance: `width`, `height`, `size`, `out`), `pergola` (`at`, `w`, `d`, `h`, `base`, `spacing`), `balconies` (`w`, `d`, `y0`, `every`, `n`, `color`, `rail`), `canopy` (`w`, `d`, `y`, `h`), `columns` (`at`: a list of points, `r`, `h`) or `steps` (`w`, `d`, `h`, `stepWidth`, `rails`; higher than 1.2 m they block the way). Each takes `side` (`N`, `E`, `S`, `W`) and/or `at: [x, z]`; see [features.js](../src/scene/features.js) for each type's options |
+| `features` | A list of `portico`, `tower`, `turret`, `cupola`, `gable`, `arch`, `chimneys`, `lunette`, `arcade`, `skylight`, `posts`, `pylons` (`torch: true` for flaming torches), `cornerTower` (an eight-sided brick tower with a pointed roof: `radius`, `face`, `brickTop`, `height`, `roofH`), `patioWall` (`pts`, `gate`), `band`, `portal` (a steel frame round an entrance: `width`, `height`, `size`, `out`), `pergola` (`at`, `w`, `d`, `h`, `base`, `spacing`), `balconies` (`w`, `d`, `y0`, `every`, `n`, `color`, `rail`), `canopy` (`w`, `d`, `y`, `h`), `columns` (`at`: a list of points, `r`, `h`) or `steps` (`w`, `d`, `h`, `stepWidth`, `rails`; higher than 1.2 m they block the way). Each takes `side` (`N`, `E`, `S`, `W`) and/or `at: [x, z]`; see [features.js](../src/scene/features.js) for each type's options |
 | `passages` | Openings you can walk through ([below](#passages)) |
 | `signs` | Signs on the building: `text` (lines split by `\n`, relative line sizes in `sizes`), `shape` (`panel`, `box`, `letters`, `shield` or `round`), `y` (bottom), `w`, `h`, `d`, colors `bg`, `fg`, `accent`, `font` (`sans`, `serif`, `slab`, `condensed`) and, on a shield, `emblem: "lion"`. A sign goes on the wall facing `side` nearest `at`, `out` m in front of it. `blade: true` turns it to stick out from the wall; `free: true` stands it exactly at `at`, facing `facing`: a side, or a compass bearing in degrees |
 | `shop` | `false` turns off the automatic storefront for a shop mapped on the building itself, so its `signs` can stand in |
@@ -146,10 +147,11 @@ What the bake writes to `public/data/<id>.json`, and what a live search builds i
   buildings: [{ id: 'way/123', name, h, min?, canopy?, outer: [...], holes?: [[...]],
                 use?, mat?, col?, roof?, roofCol?, roofMat?, roofH?, eave?, floors?, hasParts?, look?,
                 hFrom?,                                    // 'default' when the height is a guess
+                known?,                                    // 1 when it's on Wikipedia or Wikidata: named first on the map
                 passages?: [{ a, b, w, h, pa?, pb?, col?, rows?, jamb?, back? }] }], // openings from a: [x, z] to b, w wide, h high; pa, pb: [width, depth] porches; col, rows: columns; jamb: plain wall beside it; back: a niche's back wall
   parts:     [/* building:part shapes, same fields, plus over? (drawn over a visible outline) or roofOnly? */],
-  areas:     [{ kind: 'grass' | 'pitch' | 'shrub' | 'wood' | 'farmland' | 'sand' | 'dirt' | 'parking' | 'paved' | 'water', outer, holes?, surface? }],
-  lines:     [{ kind: 'road' | 'service' | 'path' | 'cycle' | 'steps' | 'crossing', w, pts: [...], cls?, oneway?, lanes?, style?, surface?,
+  areas:     [{ kind: 'grass' | 'pitch' | 'shrub' | 'wood' | 'farmland' | 'sand' | 'dirt' | 'parking' | 'paved' | 'water', outer, holes?, surface?, name? }],
+  lines:     [{ kind: 'road' | 'service' | 'path' | 'cycle' | 'steps' | 'crossing', w, pts: [...], cls?, oneway?, lanes?, style?, surface?, name?,
                 bike?: [left, right], ramps? }],           // bike: 1 a painted lane, 2 shared; ramps: [x, z, dx, dz, …] at a crosswalk's ends
   trees:     [[x, z, form, height, crownRadius, tint]],   // forms: oval, spreading, vase, columnar, small, conical
   props:     [[x, z, kind, yaw, extra]],                   // kind indexes PROP_KINDS in process.js
@@ -166,10 +168,10 @@ A building's height comes from the first of these that exists: the place file, O
 
 ## What's approximate or made up
 
-- **Heights are from 2020**, the year of the LiDAR survey. Anything built since uses its floor count or a typical height, and some landmark heights are estimates from photos and published figures.
-- **Buildings nobody researched look generic.** Their style comes from map tags and a stable random choice. West of Fourth Street that is most of Campustown away from Green Street, and the Ikenberry halls other than Hopkins, Snyder, Scott and Weston. Memorial Stadium is a simple terraced shape.
+- **Heights are from 2020**, the year of the LiDAR survey. Newer buildings use published figures or heights measured from 2026 aerial photos where we found them, and otherwise their floor count or a typical height. Some landmark heights are estimates from photos and published figures.
+- **Buildings nobody researched look generic.** Their style comes from map tags and a stable random choice. West of Fourth Street that is most of Campustown away from Green Street, and the Ikenberry halls other than Hopkins, Snyder, Scott, Weston, Van Doren and Nugent. Memorial Stadium is a simple terraced shape.
 - **Researched buildings are simplified.** One bay pattern repeats around the whole building unless a side is described separately. Carvings and inscriptions are plain panels.
-- **Green Street is partly invented** to fill gaps in OSM: unnamed storefronts, meters, planters, news boxes, banners, some trees, the bus shelters at Fourth and Sixth, the rooms behind the shop windows and the shelters' route map. It has one width from First to Wright, because OSM maps its lanes but not its curbs. Most sign colors are generic, and the Red Lion's lion is not its real logo.
+- **Green Street is partly invented** to fill gaps in OSM: unnamed storefronts, meters, planters, news boxes, banners, some trees, the bus shelters at Fourth and Sixth, the traffic signals at Sixth and Wright, the rooms behind the shop windows and the shelters' route map. It has one width from First to Wright, because OSM maps its lanes but not its curbs. Most sign colors are generic, and the Red Lion's lion is not its real logo. The Red Lion's heights and its patio wall and roofs are judged from photos.
 - **The ground is flat**, so the four steps up and down in the Ikenberry passages are left out.
 - **Creek terraces are approximate**, and the walkways and steps down to the water are left out.
 
@@ -178,11 +180,11 @@ A building's height comes from the first of these that exists: the place file, O
 Used as reference only. The app ships no photos.
 
 - **Most buildings:** Wikipedia, Wikidata and photos on Wikimedia Commons
-- **Heights:** the 2020 LiDAR survey of the Illinois Height Modernization Program (ILHMP), Illinois State Geological Survey, Prairie Research Institute
+- **Heights:** the 2020 LiDAR survey of the Illinois Height Modernization Program (ILHMP), Illinois State Geological Survey, Prairie Research Institute. For newer buildings, the City of Champaign's [2026 aerial photos](https://gisportal.champaignil.gov/is/rest/services/Aerial_Imagery/COC2026_CCGISC_3IN/ImageServer) and [SkyscraperPage](https://skyscraperpage.com/b170303)
 - **Ikenberry halls:** University Housing's floor plans and photos of [Hopkins](https://housing.illinois.edu/living-communities/halls/hopkins), [Snyder](https://housing.illinois.edu/living-communities/halls/snyder), [Scott](https://housing.illinois.edu/living-communities/halls/scott) and [Weston](https://housing.illinois.edu/living-communities/halls/weston)
 - **ARC:** [Campus Recreation](https://www.campusrec.illinois.edu/facilities/arc) and [Metal Architecture](https://www.metalarchitecture.com/articles/illuminating-recreation/)
 - **The Tower at Third:** [SKYDB](https://www.skydb.net/building/798633427/the-tower-on-third-champaign) and photos
 - **Campus Instructional Facility:** [SOM's project page](https://www.som.com/?p=27409) and the Grainger College of Engineering's [tour page](https://grainger.illinois.edu/about/self-guided-tour/campus-instructional-facility)
 - **Campustown towers:** [SKYDB](https://www.skydb.net/building/589168950/illini-tower-champaign/), [SkyscraperPage](https://skyscraperpage.com/b170302) and [MSA](https://www.msa-ps.com/our-experience/skyline-tower/)
-- **Green Street bars and shops:** The Daily Illini on [the Red Lion](https://dailyillini.com/news-stories/2022/08/11/red-lion-champaign/) and [KAMS](https://dailyillini.com/news-stories/champaign-urbana/local-bussiness/2024/10/28/kams-lion-upgrades/), [nuEra's store page](https://nueracannabis.com/champaign/), and [listing photos of The Rive](https://en.uhomes.com/us/urbana-champaign/detail-apartments-1427244)
+- **Green Street bars and shops:** The Daily Illini on [the Red Lion](https://dailyillini.com/news-stories/2022/08/11/red-lion-champaign/) (with Smile Politely on [its history](https://www.smilepolitely.com/music/the_red_lion_inn_50_years_of_a_campustown_rock_icon/) and [its move](https://www.smilepolitely.com/splog/red_lion_is_changing_locations/)) and [KAMS](https://dailyillini.com/news-stories/champaign-urbana/local-bussiness/2024/10/28/kams-lion-upgrades/), [nuEra's store page](https://nueracannabis.com/champaign/), and [listing photos of The Rive](https://en.uhomes.com/us/urbana-champaign/detail-apartments-1427244)
 - **Green Street's lamps, planters and shelters:** photos of the [Campustown streetscape](https://landscapearchitect.com/landscape-articles/campustown-streetscape-champaign-illinois), and the [shelters built for MTD](https://www.masstransitmag.com/bus/infrastructure/press-release/21142030/tolar-manufacturing-company-inc-tolar-delivers-bus-shelters-installed-throughout-university-of-illinois-as-part-of-multimodal-corridor-enhancement-project)

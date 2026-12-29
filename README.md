@@ -1,8 +1,8 @@
 # Walk the Map
 
-Walk around the University of Illinois campus (UIUC) in 3D, in your browser. It's built from OpenStreetMap data, so you can also search for any other address and walk around there.
+Walk around the University of Illinois campus (UIUC) in 3D, in your browser: **[open it here](https://sahanaashetty.github.io/uiuc-sim/)**. It's built from OpenStreetMap data, so you can also search for any other address and walk around there.
 
-## Run it
+## Run it yourself
 
 You need [Node.js](https://nodejs.org/) 22.12 or newer.
 
@@ -21,19 +21,19 @@ Then open the address it prints, usually http://localhost:5173.
 | Mouse or arrow keys | Look around |
 | `Shift` / `Space` | Run / jump |
 | `F` | Fly (`Space` goes up, `C` goes down) |
+| `M` or `Esc` | Open the map: click a building to go there, or change the look, time, weather and speed |
+| `/` | Search for a building or address |
 | `1` `2` `3` | Change the look |
 | `N` | Day, golden hour or night |
 | `R` | Clear or live weather |
-| `/` | Search for a building or address |
-| `Esc` | Menu (more weather, seasons, move speed) |
 
-On a phone, walk with the left stick and drag anywhere else to look.
+On a phone, walk with the left stick, drag anywhere else to look, and tap the small map to open it.
 
 ## What's in it
 
-- **The campus:** the Main Quad, the Engineering campus, Green Street, the Armory, the ARC gym and the Ikenberry residence halls. About 60 buildings are drawn from photos of the real ones.
+- **The campus:** the Main Quad, the Engineering campus, Green Street, the Armory, the ARC gym and the Ikenberry residence halls. About 65 buildings are drawn from photos of the real ones.
 - **Passages:** where a path goes through a building, so can you.
-- **Three looks:** Realistic, Painterly (a hand-painted fall day, or summer or spring if you prefer) and Life-sim (a cheerful dollhouse).
+- **Three looks:** Realistic, Painterly (a hand-painted fall day with drifting leaves; pick spring for petals, or a summer night for fireflies) and Life-sim (a cheerful dollhouse).
 - **Weather:** rain, storms, snow and fog, or whatever it's doing there right now.
 
 Not everything is exact: you can't go inside buildings, the ground is flat, and [some details are made up](places/README.md#whats-approximate-or-made-up) where the map has gaps.
