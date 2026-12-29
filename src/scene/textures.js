@@ -759,7 +759,8 @@ export function makeFacadeTextures(anisotropy = 4, scale = 1, { look = 'detailed
 // course), 'cornice' (stone surround with a cornice), 'hood' (arched hood moulding), 'voussoir'
 // (stone arch ring), 'none'. A window can have uneven panes: lights: [{ h, w: [...], screens: [...] }]
 // lists its rows from the top, the widths of the panes in each and which of them have insect screens;
-// blinds: a colour, for closed blinds behind the glass. A window group's `only` lists the bays of the
+// blinds: a colour, for closed blinds behind the glass. lit: the share of the windows with a light on at
+// night, 0.38 unless set: 1 for a glazed entrance hall. A window group's `only` lists the bays of the
 // texture it is in. Each recipe gets its own texture, at true scale, `bays` bays wide (4 unless set: a
 // one-off front such as an entrance pavilion can use 1).
 // How a recipe fits a wall is up to buildings.js: `ends` (m of bare wall kept at both ends), `shortest`
@@ -1071,7 +1072,7 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
     g.fillStyle = f.sillColor || stone;
     g.fillRect(x - 0.1 * k, y + h, w + 0.2 * k, 0.12 * k);
   }
-  emit(x, y + rise * 0.6, w, h - rise * 0.6);
+  emit(x, y + rise * 0.6, w, h - rise * 0.6, f);
 
   /** Panes of the sizes listed in f.lights, scaled to fill the window, with bars between them. */
   function uneven() {
@@ -1097,7 +1098,7 @@ function recipeWindow(g, f, R, x, y, w, h, k, r, emit) {
 }
 
 /**
- * Draws a recipe on a canvas: walls, belts and windows. kx, ky: px per metre. emit(x, y, w, h) is
+ * Draws a recipe on a canvas: walls, belts and windows. kx, ky: px per metre. emit(x, y, w, h, floor) is
  * called for each window, in this canvas's px; onBase() once the bare main wall is down.
  */
 function drawRecipe(g, R, W, H, kx, ky, r, emit, onBase) {
@@ -1223,17 +1224,23 @@ export function makeRecipeTextures(recipe, { anisotropy = 4, ppm = 40, look = 'd
   eg.fillStyle = '#000';
   eg.fillRect(0, 0, ec.width, ec.height);
   const litRand = rng(seed * 104729);
-  const emit = (x, y, w, h) => {
-    if (litRand() > 0.38) return;
+  const emit = (x, y, w, h, f) => {
+    if (litRand() > (f.lit ?? 0.38)) return;
     const [ex, ey, ew, eh] = [x / 2, y / 2, w / 2, h / 2];
-    const k = 0.55 + litRand() * 0.45;
-    const [Rr, Gg, Bb] = litRand() < 0.25 ? [205, 220, 235] : [255, 206, 140];
+    const hall = f.lit === 1; // evenly lit behind all its windows, whose bars stand dark against it
+    const k = hall ? 0.9 : 0.55 + litRand() * 0.45;
+    const [Rr, Gg, Bb] = !hall && litRand() < 0.25 ? [205, 220, 235] : [255, 206, 140];
     const grad = eg.createLinearGradient(0, ey, 0, ey + eh);
     grad.addColorStop(0, `rgb(${Math.round(Rr * k)},${Math.round(Gg * k)},${Math.round(Bb * k)})`);
     grad.addColorStop(1, `rgb(${Math.round(Rr * k * 0.55)},${Math.round(Gg * k * 0.55)},${Math.round(Bb * k * 0.55)})`);
     eg.fillStyle = grad;
     eg.fillRect(ex + 0.5, ey + 0.5, ew - 1, eh - 1);
-    if (litRand() < 0.4) {
+    if (hall) {
+      const [cols, rows] = f.panes || recipe.panes || [2, 2];
+      eg.fillStyle = '#000';
+      for (let c = 1; c < cols; c++) eg.fillRect(ex + (c * ew) / cols - 0.5, ey, 1, eh);
+      for (let q = 1; q < rows; q++) eg.fillRect(ex, ey + (q * eh) / rows - 0.5, ew, 1);
+    } else if (litRand() < 0.4) {
       eg.fillStyle = `rgba(0,0,0,${0.35 + litRand() * 0.3})`;
       eg.fillRect(ex + 0.5, ey + 0.5, ew - 1, (eh - 1) * (0.2 + litRand() * 0.4));
     }

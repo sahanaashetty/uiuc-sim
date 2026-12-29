@@ -4979,7 +4979,8 @@
                 ],
                 "tint": "#222a2f",
                 "head": "none",
-                "sillColor": "none"
+                "sillColor": "none",
+                "lit": 1
               }
             ]
           },
@@ -14487,6 +14488,7 @@
                 "win": "rect",
                 "head": "none",
                 "sillColor": "none",
+                "lit": 1,
                 "color": "#cfd4d6",
                 "groups": [
                   {
@@ -14534,6 +14536,7 @@
                 "win": "rect",
                 "head": "none",
                 "sillColor": "none",
+                "lit": 1,
                 "groups": [
                   {
                     "offset": 0,
