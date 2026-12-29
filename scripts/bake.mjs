@@ -8,7 +8,7 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { bboxAround, overpassQuery, processOverpass, makeProjection } from '../src/osm/process.js';
+import { areaBboxes, overpassQuery, processOverpass, makeProjection } from '../src/osm/process.js';
 
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 
@@ -26,6 +26,7 @@ if (!configPath) {
 const place = JSON.parse(await readFile(configPath, 'utf8'));
 const id = place.id || basename(configPath, '.json');
 const size = place.size || 1000;
+const extend = place.extend || []; // extra rectangles [minX, minZ, maxX, maxZ] in local meters
 
 async function fetchOverpass(query) {
   for (const url of ENDPOINTS) {
@@ -48,10 +49,10 @@ async function fetchOverpass(query) {
 const rawPath = flag('--raw');
 const raw = rawPath
   ? JSON.parse(await readFile(rawPath, 'utf8'))
-  : await fetchOverpass(overpassQuery(bboxAround(place.center.lat, place.center.lon, size)));
+  : await fetchOverpass(overpassQuery(areaBboxes(place.center, size, extend)));
 if (flag('--save-raw')) await writeFile(flag('--save-raw'), JSON.stringify(raw));
 
-const area = processOverpass(raw, { center: place.center, name: place.name, size, overrides: place.overrides, defaults: place.defaults });
+const area = processOverpass(raw, { center: place.center, name: place.name, size, extend, overrides: place.overrides, defaults: place.defaults });
 area.id = id;
 
 if (place.spawn) {

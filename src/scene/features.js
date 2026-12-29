@@ -801,7 +801,84 @@ function pylons(ctx, spec) {
   }
 }
 
-export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons };
+/**
+ * A steel portal frame standing in front of a wall, framing an entrance (a modern storefront's
+ * tall "picture frame"): two posts `width` apart and a lintel `height` up, `out` m in front of the
+ * wall, of box section `size` x `depth`, with short arms back to the wall at the top.
+ */
+function portal(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#1f2022');
+  const W = spec.width ?? 6, H = spec.height ?? 9, s = spec.size ?? 0.5, out = spec.out ?? 0.7, d = spec.depth ?? 0.5;
+  for (const sg of [-1, 1]) {
+    const u = sg * (W / 2 - s / 2);
+    boxF(ctx.plain, F, u, 0, out, s, H, d, c);
+    boxF(ctx.plain, F, u, H - s, out / 2, s, s, out, c); // arm back to the wall
+    const [x, z] = F.at(u, out);
+    ctx.circles.push([x, z, Math.max(s, d) * 0.6]);
+  }
+  boxF(ctx.plain, F, 0, H - s, out, W, s, d, c);
+}
+
+/**
+ * An open steel pergola, e.g. over a roof deck: posts up from `base` (default the roof) to beams
+ * `h` above it round a `w` x `d` rectangle centred `at` (local x along the building's walls), with
+ * joists across every `spacing` m.
+ */
+function pergola(ctx, spec, info) {
+  const [cx, cz] = spec.at;
+  const yaw = spec.yaw != null ? spec.yaw * DEG : ctx.alignYaw(cx, cz);
+  const c = C(spec.color || '#1f2022');
+  const w = spec.w ?? 6, d = spec.d ?? 4, s = spec.size ?? 0.25;
+  const y0 = spec.base ?? info.wallTop ?? 0, y1 = y0 + (spec.h ?? 3);
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const P = (lx, lz) => [cx + lx * cs + lz * sn, cz - lx * sn + lz * cs]; // GeoBuilder.box's local axes
+  const nx = Math.max(1, Math.round(w / (spec.postSpacing ?? 5))), nz = Math.max(1, Math.round(d / (spec.postSpacing ?? 5)));
+  const posts = new Set();
+  for (let i = 0; i <= nx; i++) for (const j of [0, nz]) posts.add(`${i},${j}`);
+  for (let j = 0; j <= nz; j++) for (const i of [0, nx]) posts.add(`${i},${j}`);
+  for (const key of posts) {
+    const [i, j] = key.split(',').map(Number);
+    const [x, z] = P(-w / 2 + (w * i) / nx, -d / 2 + (d * j) / nz);
+    ctx.plain.box(x, y0, z, s, y1 - y0, s, yaw, c);
+  }
+  // Perimeter beams, then joists across the short way.
+  for (const sg of [-1, 1]) {
+    const [bx, bz] = P(0, (sg * d) / 2);
+    ctx.plain.box(bx, y1 - s * 1.6, bz, w + s, s * 1.6, s, yaw, c);
+    const [ex, ez] = P((sg * w) / 2, 0);
+    ctx.plain.box(ex, y1 - s * 1.6, ez, s, s * 1.6, d + s, yaw, c);
+  }
+  const step = spec.spacing ?? 0.9;
+  const along = w >= d;
+  const span = along ? w : d;
+  for (let t = -span / 2 + step; t < span / 2 - step / 2; t += step) {
+    const [jx, jz] = along ? P(t, 0) : P(0, t);
+    if (along) ctx.plain.box(jx, y1 - s * 0.6, jz, s * 0.45, s * 0.6, d, yaw, c);
+    else ctx.plain.box(jx, y1 - s * 0.6, jz, w, s * 0.6, s * 0.45, yaw, c);
+  }
+}
+
+/**
+ * A stack of balconies on a wall (e.g. an apartment tower's balcony column): `n` slabs `w` wide
+ * sticking out `d` m, the first at `y0` and then every `every` m, each with a railing on three sides.
+ */
+function balconies(ctx, spec, info) {
+  const F = placeOnWall(info.outer, spec);
+  if (!F) return;
+  const c = C(spec.color || '#e6e3dc'), rail = C(spec.rail || '#2a2b2d');
+  const w = spec.w ?? 4, d = spec.d ?? 1.4, y0 = spec.y0 ?? 3.6, every = spec.every ?? 3, n = spec.n ?? 1;
+  const slab = 0.2, rh = 1.05;
+  for (let i = 0; i < n; i++) {
+    const y = y0 + i * every;
+    boxF(ctx.plain, F, 0, y, d / 2, w, slab, d, c, true);
+    boxF(ctx.plain, F, 0, y + slab, d - 0.03, w, rh, 0.06, rail);
+    for (const sg of [-1, 1]) boxF(ctx.plain, F, sg * (w / 2 - 0.03), y + slab, d / 2, 0.06, rh, d, rail);
+  }
+}
+
+export const FEATURES = { portico, tower, turret, cupola, gable, arch: archEntrance, chimneys, lunette, arcade, skylight, posts, band: plainBand, pylons, portal, pergola, balconies };
 
 // ---------- wall details used by buildings.js ----------
 

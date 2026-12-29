@@ -14,12 +14,34 @@ export function bboxAround(lat, lon, size = 1000) {
   return [lat - dLat, lon - dLon, lat + dLat, lon + dLon];
 }
 
-/** The Overpass QL query for everything the scene draws inside a bbox. */
-export function overpassQuery([s, w, n, e]) {
-  const b = [s, w, n, e].map((v) => v.toFixed(6)).join(',');
-  return `[out:json][timeout:90];
+/** Bounding box [south, west, north, east] of a rectangle [minX, minZ, maxX, maxZ] in local meters around a center. */
+export function bboxOfRect(lat, lon, [x0, z0, x1, z1]) {
+  const { toLatLon } = makeProjection(lat, lon);
+  const [n, w] = toLatLon(x0, z0); // smaller z is further north
+  const [s, e] = toLatLon(x1, z1);
+  return [s, w, n, e];
+}
+
+/**
+ * The bboxes an area is fetched from: the square `size` meters wide around the center, plus any
+ * `extend` rectangles [minX, minZ, maxX, maxZ] (local meters), e.g. a strip along one street.
+ */
+export function areaBboxes(center, size = 1000, extend = []) {
+  return [bboxAround(center.lat, center.lon, size), ...extend.map((r) => bboxOfRect(center.lat, center.lon, r))];
+}
+
+/** The Overpass QL query for everything the scene draws inside a bbox, or inside any of a list of them. */
+export function overpassQuery(bboxes) {
+  const list = typeof bboxes[0] === 'number' ? [bboxes] : bboxes;
+  return `[out:json][timeout:${list.length > 1 ? 150 : 90}];
 (
-  way["building"](${b});
+${list.map(overpassStatements).join('')});
+out geom;`;
+}
+
+function overpassStatements([s, w, n, e]) {
+  const b = [s, w, n, e].map((v) => v.toFixed(6)).join(',');
+  return `  way["building"](${b});
   relation["building"]["type"="multipolygon"](${b});
   way["building:part"](${b});
   relation["building:part"]["type"="multipolygon"](${b});
@@ -44,8 +66,24 @@ export function overpassQuery([s, w, n, e]) {
   node["emergency"="fire_hydrant"](${b});
   node["barrier"="bollard"](${b});
   node["man_made"="flagpole"](${b});
-);
-out geom;`;
+`;
+}
+
+/**
+ * Rectangles [minX, minZ, maxX, maxZ] (local meters) whose features an area keeps: the fetched square
+ * with a margin of a quarter of `size`, and each extension with a margin of a tenth, for the roads and
+ * parks that run on out of what was fetched.
+ */
+export function areaWindows(size = 1000, extend = []) {
+  const h = size * 0.75, m = size / 10; // extensions keep what straddles their edge, within 10% of size
+  return [[-h, -h, h, h], ...extend.map(([x0, z0, x1, z1]) => [x0 - m, z0 - m, x1 + m, z1 + m])];
+}
+
+const windowBounds = (ws) => ws.reduce((a, w) => [Math.min(a[0], w[0]), Math.min(a[1], w[1]), Math.max(a[2], w[2]), Math.max(a[3], w[3])]);
+
+/** An area's extent [minX, minZ, maxX, maxZ]: its bounds, or the square of its size (older baked areas). */
+export function areaBounds(area) {
+  return area.bounds || windowBounds(areaWindows(area.size, area.extend || []));
 }
 
 /** Equirectangular projection around a center: x = east, z = south (three.js convention). */
@@ -427,17 +465,18 @@ const FACE_ROAD = new Set(['bus', 'signal', 'hydrant', 'bollard', 'flag']);
 
 /**
  * @param {object} raw     Overpass JSON ({ elements: [...] }) fetched with `out geom`
- * @param {object} opts    { center: {lat, lon}, name, size,
+ * @param {object} opts    { center: {lat, lon}, name, size, extend: [[minX, minZ, maxX, maxZ], …],
  *                          overrides: { [osm id or name]: {levels|height|min|material|skip, ...look} },
  *                          defaults: { [building type]: look } }  (looks: see LOOK_KEYS)
  * @returns {object} area  compact projected data, see README "Area data format"
  */
 export function processOverpass(raw, opts) {
-  const { center, name = 'Unnamed place', size = 1000, overrides = {}, defaults = {} } = opts;
+  const { center, name = 'Unnamed place', size = 1000, extend = [], overrides = {}, defaults = {} } = opts;
   const proj = makeProjection(center.lat, center.lon);
   const toPts = (geom) => (geom || []).filter(Boolean).map((g) => proj.toLocal(g.lat, g.lon));
-  const limit = size * 0.75; // keep features that reach within this distance of the center
-  const nearPt = ([x, z]) => Math.abs(x) < limit && Math.abs(z) < limit;
+  // Keep features that reach into the fetched square, or an extension, or a margin around them.
+  const windows = areaWindows(size, extend);
+  const nearPt = ([x, z]) => windows.some(([a, b, c, d]) => x > a && x < c && z > b && z < d);
   const near = (ring) => ring.some(nearPt);
   const r1 = (v) => Math.round(v * 10) / 10;
 
@@ -453,6 +492,7 @@ export function processOverpass(raw, opts) {
   const waterways = [];
   const bridges = [];
   const rawShops = [];
+  const signs = [];
   const stats = { buildings: 0, named: 0, heightFrom: { height: 0, levels: 0, default: 0, override: 0 }, dropped: 0 };
 
   /** Yields {outer, holes} polygons for a closed way or a multipolygon relation. */
@@ -488,6 +528,15 @@ export function processOverpass(raw, opts) {
     if (tags.location === 'underground' || parseInt(tags.layer, 10) < 0) return;
     const override = overrides[`${el.type}/${el.id}`] || (tags.name && overrides[tags.name]);
     if (override && override.skip) return;
+    // A bus shelter mapped as a small building is the stop's glass shelter, not a 3-storey block.
+    if (!isPart && !override && tags.amenity === 'shelter' && tags.shelter_type === 'public_transport' && !tags.height && !tags['building:levels']) {
+      const ring = polygonsOf(el)[0]?.outer;
+      if (ring && Math.abs(ringArea(ring)) < 40 && near(ring)) {
+        const n = ring.length;
+        rawProps.push({ x: ring.reduce((a, q) => a + q[0], 0) / n, z: ring.reduce((a, q) => a + q[1], 0) / n, kind: 'bus', shelter: true, fromWay: true });
+        return;
+      }
+    }
     // "building:levels=0" plus underground levels and no height: the part is entirely below ground.
     const below = parseFloat(tags['building:levels']) === 0 && parseFloat(tags['building:levels:underground']) > 0;
     if (below && !tags.height && !tags.min_height && !(override && (override.height || override.levels))) return;
@@ -530,6 +579,16 @@ export function processOverpass(raw, opts) {
       stats.heightFrom[override && (override.levels || override.height) ? 'override' : source]++;
     }
     if (added && override && override.parts) addOverrideParts(override.parts, added);
+    if (added && !isPart) {
+      // A named shop, café or bar mapped on the building itself gets a storefront too, on its street
+      // side; `shop: false` in the place file leaves the frontage to the building's own `signs`.
+      const sk = tags.name && shopKind(tags);
+      if (sk && override?.shop !== false) rawShops.push({ x: 0, z: 0, name: String(tags.name).slice(0, 40), kind: sk, own: added });
+      for (const sp of override?.signs || []) {
+        const sign = placeSign(sp, added);
+        if (sign) signs.push(sign);
+      }
+    }
   }
 
   /**
@@ -663,7 +722,7 @@ export function processOverpass(raw, opts) {
   linkParts(buildings, parts);
   const doors = placeDoors(entrances, buildings, r1);
   addNodeCrossings(crossingNodes, lines, r1);
-  const props = orientProps(rawProps, lines, r1);
+  const props = orientProps(mergeShelters(rawProps), lines, r1);
   dropTreesInBuildings(trees, buildings);
   const openBarriers = cutBarrierGaps(barriers, lines, r1);
   const shops = placeShops(rawShops, buildings, lines, r1);
@@ -672,7 +731,7 @@ export function processOverpass(raw, opts) {
   areas.sort((a, b) => Math.abs(polyAreaFlat(b.outer)) - Math.abs(polyAreaFlat(a.outer)));
   Object.assign(stats, {
     parts: parts.length, trees: trees.length, props: props.length, doors: doors.length, barriers: openBarriers.length,
-    waterways: waterways.length, bridges: bridges.length, shops: shops.length,
+    waterways: waterways.length, bridges: bridges.length, shops: shops.length, signs: signs.length,
   });
 
   return {
@@ -680,6 +739,8 @@ export function processOverpass(raw, opts) {
     name,
     center,
     size,
+    ...(extend.length ? { extend } : {}),
+    bounds: windowBounds(windows),
     attribution: '© OpenStreetMap contributors',
     fetched: raw.osm3s?.timestamp_osm_base || null,
     buildings,
@@ -693,6 +754,7 @@ export function processOverpass(raw, opts) {
     waterways,
     bridges,
     shops,
+    signs,
     stats,
   };
 }
@@ -834,11 +896,14 @@ function placeShops(shops, buildings, lines, r1) {
   const placed = new Map(); // wall key -> [[u0, u1]]
   const out = [];
   for (const s of shops) {
-    const road = nearestLine(s.x, s.z, lines, isStreet, 80);
-    const dx = road ? road.x - s.x : 0, dz = road ? road.z - s.z : 0;
+    // A storefront for the building itself goes on its outline where it comes closest to a street.
+    const [sx, sz] = s.own ? ownAnchor(s.own, lines, isStreet) || [NaN, NaN] : [s.x, s.z];
+    if (Number.isNaN(sx)) continue;
+    const road = nearestLine(sx, sz, lines, isStreet, 80);
+    const dx = road ? road.x - sx : 0, dz = road ? road.z - sz : 0;
     const dl = Math.hypot(dx, dz) || 1;
     let best = null;
-    for (const b of solid) {
+    for (const b of s.own ? [s.own] : solid) {
       const f = b.outer;
       const n = f.length / 2;
       const sign = Math.sign(polyAreaFlat(f));
@@ -851,8 +916,8 @@ function placeShops(shops, buildings, lines, r1) {
         const nx = (sign * ez) / len, nz = (sign * -ex) / len;
         const facing = road ? (nx * dx + nz * dz) / dl : 1;
         if (facing < 0.55) continue;
-        const t = Math.max(0, Math.min(1, ((s.x - ax) * ex + (s.z - az) * ez) / (len * len)));
-        const d = Math.hypot(s.x - (ax + t * ex), s.z - (az + t * ez));
+        const t = Math.max(0, Math.min(1, ((sx - ax) * ex + (sz - az) * ez) / (len * len)));
+        const d = Math.hypot(sx - (ax + t * ex), sz - (az + t * ez));
         if (d > 25) continue;
         const score = d - facing * 4;
         if (!best || score < best.score) best = { score, key: `${b.id}:${i}`, ax, az, ex, ez, len, nx, nz, u: t * len };
@@ -876,6 +941,78 @@ function placeShops(shops, buildings, lines, r1) {
     const k = u / best.len;
     out.push([r1(best.ax + best.ex * k), r1(best.az + best.ez * k), Math.round(best.nx * 100) / 100, Math.round(best.nz * 100) / 100, r1(w), s.name, s.kind]);
   }
+  return out;
+}
+
+/** The point of building b's outline (on a wall of 4 m or more) nearest the street closest to it, or null. */
+function ownAnchor(b, lines, isStreet) {
+  const f = b.outer;
+  const n = f.length / 2;
+  let cx = 0, cz = 0;
+  for (let i = 0; i < n; i++) {
+    cx += f[i * 2] / n;
+    cz += f[i * 2 + 1] / n;
+  }
+  // A street within 60 m beats a nearer alley or parking aisle (shops front the street).
+  const road = nearestLine(cx, cz, lines, (l) => l.kind === 'road', 60) || nearestLine(cx, cz, lines, isStreet, 150);
+  if (!road) return null;
+  let best = null;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const ax = f[i * 2], az = f[i * 2 + 1], ex = f[j * 2] - ax, ez = f[j * 2 + 1] - az;
+    const len2 = ex * ex + ez * ez;
+    if (len2 < 16) continue;
+    const t = Math.max(0, Math.min(1, ((road.x - ax) * ex + (road.z - az) * ez) / len2));
+    const p = [ax + t * ex, az + t * ez];
+    const d = Math.hypot(road.x - p[0], road.z - p[1]);
+    if (!best || d < best.d) best = { d, p };
+  }
+  return best && best.p;
+}
+
+const SIGN_SIDES = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
+
+/**
+ * A sign from a place file, on building b's wall nearest `at` (or its longest wall facing `side`),
+ * `out` m in front of it. `blade` turns it to stick out from the wall, readable from both ways along
+ * the street; `free` stands it exactly at `at`, facing `facing`. Returns
+ * { p: [x, z], n: [nx, nz], y, w, h, d, text, shape, bg, fg, accent, font, sizes, two } or null.
+ */
+export function placeSign(sp, b) {
+  const r2 = (v) => Math.round(v * 100) / 100;
+  let p, n;
+  if (sp.free) {
+    if (!sp.at) return null;
+    p = sp.at;
+    n = SIGN_SIDES[sp.facing || 'S'] || SIGN_SIDES.S;
+  } else {
+    const f = b.outer;
+    const m = f.length / 2;
+    const sign = Math.sign(polyAreaFlat(f));
+    const want = sp.side ? SIGN_SIDES[sp.side] : null;
+    let best = null;
+    for (let i = 0; i < m; i++) {
+      const j = (i + 1) % m;
+      const ax = f[i * 2], az = f[i * 2 + 1], ex = f[j * 2] - ax, ez = f[j * 2 + 1] - az;
+      const len = Math.hypot(ex, ez);
+      if (len < 0.5) continue;
+      const nn = [(sign * ez) / len, (sign * -ex) / len];
+      if (want && nn[0] * want[0] + nn[1] * want[1] < 0.7) continue;
+      const t = sp.at ? Math.max(0, Math.min(1, ((sp.at[0] - ax) * ex + (sp.at[1] - az) * ez) / (len * len))) : 0.5;
+      const q = [ax + t * ex, az + t * ez];
+      const score = sp.at ? Math.hypot(sp.at[0] - q[0], sp.at[1] - q[1]) : -len;
+      if (!best || score < best.score) best = { score, q, nn };
+    }
+    if (!best) return null;
+    n = best.nn;
+    const w = sp.w ?? 3;
+    const out = sp.out ?? (sp.blade ? w / 2 + 0.25 : 0.06);
+    p = [best.q[0] + n[0] * out, best.q[1] + n[1] * out];
+    if (sp.blade) n = [-n[1], n[0]]; // faces along the wall
+  }
+  const out = { p: p.map(r2), n: n.map(r2), y: sp.y ?? 3, w: sp.w ?? 3, h: sp.h ?? 1, d: sp.d ?? 0.12, text: String(sp.text ?? '') };
+  for (const k of ['shape', 'bg', 'fg', 'accent', 'font', 'sizes', 'emblem']) if (sp[k] != null) out[k] = sp[k];
+  if (sp.blade || sp.free) out.two = 1;
   return out;
 }
 
@@ -1017,6 +1154,25 @@ function splitPolyline(pts, cuts) {
       const A = at(a), B = at(b);
       return [A.p, ...pts.slice(A.i + 1, B.i + 1), B.p];
     });
+}
+
+/**
+ * Shelters mapped as buildings next to a bus stop node become that stop's shelter; one with no stop
+ * within 15 m stays as a stop of its own.
+ */
+export function mergeShelters(raw) {
+  const stops = raw.filter((p) => p.kind === 'bus' && !p.fromWay);
+  const out = [];
+  for (const p of raw) {
+    if (!p.fromWay) {
+      out.push(p);
+      continue;
+    }
+    const stop = stops.find((q) => Math.hypot(q.x - p.x, q.z - p.z) < 15);
+    if (stop) stop.shelter = true;
+    else out.push({ x: p.x, z: p.z, kind: 'bus', shelter: true });
+  }
+  return out;
 }
 
 /** Turns benches toward the nearest path, bus stops toward the road, etc. Returns [x, z, kind, yaw, extra]. */

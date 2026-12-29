@@ -162,3 +162,193 @@ export function buildShops(shops = []) {
     },
   };
 }
+
+// ---------- signs a place file draws on its landmarks ----------
+
+const SIGN_FONTS = {
+  sans: '"Helvetica Neue", Arial, sans-serif',
+  serif: 'Georgia, "Times New Roman", serif',
+  slab: 'Rockwell, "Roboto Slab", Georgia, serif',
+  condensed: '"Arial Narrow", "Helvetica Neue Condensed", "Helvetica Neue", sans-serif',
+};
+const SIGN_PPM = 110; // atlas px per metre of sign
+const ATLAS_W = 2048;
+
+/** A heater shield: flat top, straight sides, curving to a point. */
+function shieldPath(g, x, y, w, h) {
+  g.beginPath();
+  g.moveTo(x, y);
+  g.lineTo(x + w, y);
+  g.lineTo(x + w, y + h * 0.42);
+  g.quadraticCurveTo(x + w, y + h * 0.82, x + w / 2, y + h);
+  g.quadraticCurveTo(x, y + h * 0.82, x, y + h * 0.42);
+  g.closePath();
+}
+
+/** A heraldic lion rampant in a 1 x 1 box (facing left), as a polygon in unit coordinates. */
+const LION = [
+  [0.3, 0.08], [0.38, 0.02], [0.47, 0.05], [0.5, 0.13], [0.46, 0.2], [0.52, 0.26], [0.6, 0.27], [0.66, 0.36],
+  [0.7, 0.5], [0.74, 0.58], [0.84, 0.5], [0.9, 0.36], [0.86, 0.22], [0.94, 0.26], [0.97, 0.4], [0.9, 0.58],
+  [0.8, 0.68], [0.76, 0.74], [0.82, 0.88], [0.9, 0.95], [0.78, 0.98], [0.68, 0.86], [0.6, 0.8], [0.54, 0.9],
+  [0.58, 0.98], [0.44, 0.98], [0.46, 0.86], [0.5, 0.72], [0.44, 0.6], [0.36, 0.5], [0.26, 0.5], [0.16, 0.56],
+  [0.1, 0.48], [0.2, 0.42], [0.3, 0.4], [0.24, 0.32], [0.12, 0.3], [0.06, 0.22], [0.16, 0.2], [0.26, 0.24],
+  [0.3, 0.16], [0.24, 0.12],
+];
+
+/** Paints one sign into its atlas slot (x, y, w, h px). */
+function paintSign(g, s, x, y, w, h) {
+  const shape = s.shape || 'panel';
+  const bg = s.bg || '#1d2a3a', fg = s.fg || '#ffffff';
+  g.save();
+  if (shape === 'shield') {
+    shieldPath(g, x + 2, y + 2, w - 4, h - 4);
+    g.fillStyle = bg;
+    g.fill();
+    shieldPath(g, x + w * 0.06, y + h * 0.05, w * 0.88, h * 0.89);
+    g.strokeStyle = fg;
+    g.lineWidth = Math.max(2, w * 0.018);
+    g.stroke();
+  } else if (shape === 'round') {
+    g.beginPath();
+    g.arc(x + w / 2, y + h / 2, Math.min(w, h) / 2 - 2, 0, Math.PI * 2);
+    g.fillStyle = bg;
+    g.fill();
+    g.strokeStyle = s.accent || fg;
+    g.lineWidth = Math.max(2, Math.min(w, h) * 0.04);
+    g.stroke();
+  } else if (shape !== 'letters') {
+    g.fillStyle = bg;
+    g.fillRect(x, y, w, h);
+    g.strokeStyle = s.accent || 'rgba(0,0,0,.35)';
+    g.lineWidth = Math.max(2, Math.min(w, h) * 0.04);
+    g.strokeRect(x + g.lineWidth / 2, y + g.lineWidth / 2, w - g.lineWidth, h - g.lineWidth);
+  }
+  // Text: lines share the box by `sizes` (shields keep the lower half for an emblem).
+  const lines = String(s.text || '').split('\n').filter((l) => l.length);
+  const box = shape === 'shield' ? [x + w * 0.14, y + h * 0.1, w * 0.72, h * (s.emblem ? 0.3 : 0.55)] : shape === 'round' ? [x + w * 0.2, y + h * 0.28, w * 0.6, h * 0.44] : [x + w * 0.05, y + h * 0.1, w * 0.9, h * 0.8];
+  const sizes = s.sizes || lines.map(() => 1);
+  const total = sizes.reduce((a, b) => a + b, 0) || 1;
+  const family = SIGN_FONTS[s.font] || SIGN_FONTS.sans;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  let ly = box[1];
+  lines.forEach((text, i) => {
+    const lh = (box[3] * (sizes[i] ?? 1)) / total;
+    let px = lh * 0.82;
+    g.font = `700 ${px}px ${family}`;
+    const tw = g.measureText(text).width;
+    if (tw > box[2]) {
+      px *= box[2] / tw;
+      g.font = `700 ${px}px ${family}`;
+    }
+    if (shape === 'letters') {
+      g.lineWidth = Math.max(2, px * 0.08);
+      g.strokeStyle = 'rgba(0,0,0,.55)';
+      g.strokeText(text, box[0] + box[2] / 2, ly + lh / 2);
+    }
+    g.fillStyle = fg;
+    g.fillText(text, box[0] + box[2] / 2, ly + lh / 2);
+    ly += lh;
+  });
+  if (shape === 'shield' && s.emblem === 'lion') {
+    const ex = x + w * 0.27, ey = y + h * 0.42, es = Math.min(w * 0.46, h * 0.42);
+    g.beginPath();
+    LION.forEach(([u, v], i) => (i ? g.lineTo(ex + u * es, ey + v * es) : g.moveTo(ex + u * es, ey + v * es)));
+    g.closePath();
+    g.fillStyle = s.accent || '#c8292b';
+    g.fill();
+  }
+  g.restore();
+}
+
+/** Shelf-packs the signs into one canvas and paints them. Returns { canvas, uv: [[u0, u1, v0, v1]] } or null. */
+function makeSignBoard(signs) {
+  if (!signs.length) return null;
+  const slots = signs.map((s) => {
+    const k = Math.min(SIGN_PPM, 1024 / s.w, 512 / s.h);
+    return [Math.max(16, Math.round(s.w * k)), Math.max(16, Math.round(s.h * k))];
+  });
+  const pos = [];
+  let x = 0, y = 0, rowH = 0;
+  for (const [w, h] of slots) {
+    if (x + w > ATLAS_W) {
+      x = 0;
+      y += rowH + 2;
+      rowH = 0;
+    }
+    pos.push([x, y]);
+    x += w + 2;
+    rowH = Math.max(rowH, h);
+  }
+  const H = Math.min(4096, 2 ** Math.ceil(Math.log2(y + rowH)));
+  const c = document.createElement('canvas');
+  c.width = ATLAS_W;
+  c.height = H;
+  const g = c.getContext('2d');
+  const uv = signs.map((s, i) => {
+    const [px, py] = pos[i];
+    const [w, h] = slots[i];
+    if (py + h > H) return null;
+    paintSign(g, s, px, py, w, h);
+    return [px / ATLAS_W, (px + w) / ATLAS_W, 1 - (py + h) / H, 1 - py / H];
+  });
+  return { canvas: c, uv };
+}
+
+/**
+ * Builds the place file's signs (area.signs, placed by placeSign in src/osm/process.js): panels,
+ * boxes, cut-out letters, shields and roundels with their own colours and fonts, lit at night.
+ * Returns { group, triangles, setNight(night), dispose() }.
+ */
+export function buildSigns(signs = []) {
+  const group = new THREE.Group();
+  group.name = 'signs';
+  const board = makeSignBoard(signs);
+  if (!board) return { group, triangles: 0, setNight() {}, dispose() {} };
+  const faces = new GeoBuilder();
+  const solid = new GeoBuilder();
+  const white = new THREE.Color('#ffffff');
+  signs.forEach((s, i) => {
+    const uv = board.uv[i];
+    if (!uv) return;
+    const [x, z] = s.p, [nx, nz] = s.n;
+    const rx = nz, rz = -nx; // left to right, seen from the front
+    const P = (u, y, o) => [x + rx * u + nx * o, y, z + rz * u + nz * o];
+    const shape = s.shape || 'panel';
+    const hw = s.w / 2, y0 = s.y, y1 = s.y + s.h;
+    const flatShape = shape === 'letters' || shape === 'shield' || shape === 'round';
+    const d = flatShape ? 0.03 : s.d ?? 0.12;
+    if (!flatShape) {
+      // The sign's body: a box from the wall (or its back face) out to the lettered face.
+      const [cx, cz] = [x + nx * (s.two ? 0 : d / 2), z + nz * (s.two ? 0 : d / 2)];
+      solid.box(cx, y0, cz, s.w, s.h, s.two ? d : d, Math.atan2(nx, nz), new THREE.Color(s.bg || '#1d2a3a'));
+    }
+    const front = s.two ? d / 2 + 0.005 : d + 0.005;
+    const q = [[uv[0], uv[2]], [uv[1], uv[2]], [uv[1], uv[3]], [uv[0], uv[3]]];
+    faces.quad(P(-hw, y0, front), P(hw, y0, front), P(hw, y1, front), P(-hw, y1, front), white, [nx, 0, nz], q);
+    if (s.two) faces.quad(P(hw, y0, -front), P(-hw, y0, -front), P(-hw, y1, -front), P(hw, y1, -front), white, [-nx, 0, -nz], q);
+  });
+  const tex = new THREE.CanvasTexture(board.canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const faceMat = new THREE.MeshLambertMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0, alphaTest: 0.5 });
+  const solidMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+  for (const [gb, mat, name] of [[solid, solidMat, 'sign-bodies'], [faces, faceMat, 'sign-faces']]) {
+    const m = gb.mesh(mat, { name, castShadow: gb === solid });
+    if (m) group.add(m);
+  }
+  let triangles = 0;
+  group.traverse((o) => {
+    if (o.geometry) triangles += o.geometry.attributes.position.count / 3;
+  });
+  return {
+    group,
+    triangles,
+    setNight(night) {
+      faceMat.emissiveIntensity = night ? 0.8 : 0;
+    },
+    dispose() {
+      tex.dispose();
+    },
+  };
+}

@@ -9,6 +9,7 @@ import * as THREE from 'three';
 import { GeoBuilder, toPairs, rng } from './geo.js';
 import { styleUniforms, tintFor } from './styles.js';
 import { weatherUniforms, WEATHER_GLSL, wetSheen } from './weather.js';
+import { areaBounds } from '../osm/process.js';
 
 export const GROUND_COLORS = {
   base: '#97a37b',
@@ -74,13 +75,38 @@ function grainMaterial(kind, noise, opts = {}) {
   return mat;
 }
 
+/**
+ * The painted ground's rectangle { cx, cz, hx, hz } (center and half-sizes, m): the area's bounds plus a
+ * margin, and its resolution k (px per m): what a square area of the same size gets (4096 px across
+ * at high quality, 2048 at low), so a longer area keeps the detail, up to 8192 (4096) px a side.
+ */
+export function groundFrame(area, quality = 'high') {
+  const [x0, z0, x1, z1] = areaBounds(area);
+  const F = { cx: (x0 + x1) / 2, cz: (z0 + z1) / 2, hx: (x1 - x0) / 2 + 60, hz: (z1 - z0) / 2 + 60 };
+  const px = quality === 'high' ? 4096 : 2048;
+  const cap = quality === 'high' ? 8192 : 4096;
+  F.k = Math.min(px / (2 * (area.size * 0.75 + 60)), cap / (2 * Math.max(F.hx, F.hz)));
+  F.w = Math.round(2 * F.hx * F.k);
+  F.h = Math.round(2 * F.hz * F.k);
+  return F;
+}
+
+/** A canvas covering the ground frame at `scale` of its resolution, drawn in world meters. */
+function frameCanvas(G, scale) {
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(G.w * scale));
+  c.height = Math.max(1, Math.round(G.h * scale));
+  const g = c.getContext('2d');
+  const s = c.width / (2 * G.hx);
+  return [c, g, () => g.setTransform(s, 0, 0, s, (G.hx - G.cx) * s, (G.hz - G.cz) * s), s];
+}
+
 export function buildGround(area, { quality = 'high', noise, anisotropy = 4, trees = [], sunDir, openings = [] } = {}) {
   const group = new THREE.Group();
   group.name = 'ground';
-  const E = area.size * 0.75 + 60; // half-width of the painted texture
-  const px = quality === 'high' ? 4096 : 2048;
-  const { color, mask } = paint(area, E, px, trees, openings);
-  const shade = paintShadows(area, E, px / 4, trees, sunDir);
+  const G = groundFrame(area, quality);
+  const { color, mask } = paint(area, G, trees, openings);
+  const shade = paintShadows(area, G, trees, sunDir);
 
   // Far plane beyond the mapped area, fading into the fog.
   const far = new THREE.Mesh(
@@ -115,19 +141,20 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
     Object.assign(shader.uniforms, weatherUniforms);
     shader.uniforms.uMask = { value: maskTex };
     shader.uniforms.uNoise = { value: noise };
-    shader.uniforms.uSize = { value: E * 2 };
+    shader.uniforms.uSize = { value: new THREE.Vector2(G.hx * 2, G.hz * 2) };
+    shader.uniforms.uCenter = { value: new THREE.Vector2(G.cx, G.cz) };
     shader.uniforms.uGrain = styleUniforms.uGrain;
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform float uSize;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\n${WEATHER_GLSL}`,
+        `#include <common>\nuniform sampler2D uMask;\nuniform sampler2D uNoise;\nuniform vec2 uSize;\nuniform vec2 uCenter;\nuniform sampler2D uShade;\nuniform vec3 uShadeCol;\nuniform vec3 uLive;\nuniform float uGrain;\nuniform vec3 uTintGrass;\nuniform vec3 uTintAsphalt;\nuniform vec3 uTintPaved;\nuniform vec3 uTintPavers;\n${WEATHER_GLSL}`,
       )
       .replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         vec3 m = texture2D(uMask, vMapUv).rgb;
-        vec2 w = vec2((vMapUv.x - 0.5) * uSize, (0.5 - vMapUv.y) * uSize);
+        vec2 w = vec2((vMapUv.x - 0.5) * uSize.x, (0.5 - vMapUv.y) * uSize.y) + uCenter;
         diffuseColor.rgb *= clamp(1.0 - m.r - m.g - m.b, 0.0, 1.0) * uTintGrass + m.r * uTintAsphalt + m.g * uTintPaved + m.b * uTintPavers;
         float nA = texture2D(uNoise, w * 0.31).r;
         float nB = texture2D(uNoise, w * 1.7).r;
@@ -157,7 +184,8 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
       .replace('#include <opaque_fragment>', `${wetSheen('nC + 0.35 * (nA - 0.5)', '0.12 + 0.88 * hard')}\n#include <opaque_fragment>`);
   };
   groundMat.customProgramCacheKey = () => 'painted-ground';
-  const plane = new THREE.Mesh(new THREE.PlaneGeometry(E * 2, E * 2).rotateX(-Math.PI / 2), groundMat);
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(G.hx * 2, G.hz * 2).rotateX(-Math.PI / 2), groundMat);
+  plane.position.set(G.cx, 0, G.cz);
   plane.renderOrder = -300;
   plane.receiveShadow = true;
   plane.name = 'ground-painted';
@@ -213,7 +241,7 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
 
   return {
     group,
-    extent: E,
+    frame: G,
     map,
     grassTint: uniforms.uTintGrass,
     /** Multiplier for baked shadows (a THREE.Color from sky.js): grey in Realistic, tinted in the painted styles. */
@@ -234,12 +262,12 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
       const key = dir.toArray().join();
       if (key === sunKey) return;
       sunKey = key;
-      shadeTex.image = paintShadows(area, E, px / 4, trees, dir);
+      shadeTex.image = paintShadows(area, G, trees, dir);
       shadeTex.needsUpdate = true;
     },
-    /** Lawn mask over the ground texture's square (white = grass grows), painted on first use. */
+    /** Lawn mask over the ground texture's rectangle (white = grass grows), painted on first use. */
     lawnMask() {
-      lawnCanvas ||= paintLawn(area, E, mask, openings);
+      lawnCanvas ||= paintLawn(area, G, mask, openings);
       return lawnCanvas;
     },
     /** Where real-time shadows are drawn, so baked ones fade out there. */
@@ -365,22 +393,17 @@ function paintCrossing(gb, pts, style, white) {
 
 // ---------- painted ground texture ----------
 
-function paint(area, E, px, trees, openings = []) {
-  const color = document.createElement('canvas');
-  color.width = color.height = px;
-  const mask = document.createElement('canvas');
-  mask.width = mask.height = px / 2;
-  const g = color.getContext('2d');
-  const m = mask.getContext('2d');
-  const s = px / (2 * E);
-  g.setTransform(s, 0, 0, s, E * s, E * s);
-  m.setTransform(s / 2, 0, 0, s / 2, (E * s) / 2, (E * s) / 2);
+function paint(area, G, trees, openings = []) {
+  const [color, g, placeG, s] = frameCanvas(G, 1);
+  const [mask, m, placeM] = frameCanvas(G, 0.5);
+  placeG();
+  placeM();
   const r = rng(1867);
 
   g.fillStyle = GROUND_COLORS.base;
-  g.fillRect(-E, -E, 2 * E, 2 * E);
+  g.fillRect(G.cx - G.hx, G.cz - G.hz, 2 * G.hx, 2 * G.hz);
   m.fillStyle = '#000';
-  m.fillRect(-E, -E, 2 * E, 2 * E);
+  m.fillRect(G.cx - G.hx, G.cz - G.hz, 2 * G.hx, 2 * G.hz);
 
   const pathOf = (ctx, a) => {
     ctx.beginPath();
@@ -509,7 +532,7 @@ const NO_GRASS = new Set(['sand', 'dirt', 'farmland', 'water']);
  * Where grass blades grow (white): the soft ground in the area mask, minus bare earth, roads and paths,
  * building footprints and creek openings. Same square and resolution as the area mask.
  */
-function paintLawn(area, E, mask, openings) {
+function paintLawn(area, G, mask, openings) {
   const c = document.createElement('canvas');
   c.width = mask.width;
   c.height = mask.height;
@@ -523,8 +546,8 @@ function paintLawn(area, E, mask, openings) {
     d[i + 3] = 255;
   }
   g.putImageData(src, 0, 0);
-  const s = c.width / (2 * E);
-  g.setTransform(s, 0, 0, s, E * s, E * s);
+  const s = c.width / (2 * G.hx);
+  g.setTransform(s, 0, 0, s, (G.hx - G.cx) * s, (G.hz - G.cz) * s);
   g.fillStyle = g.strokeStyle = '#000';
   g.lineCap = g.lineJoin = 'round';
   const ring = (f) => {
@@ -565,18 +588,12 @@ function paintLawn(area, E, mask, openings) {
  * Soft sun shadows of every building and tree, as seen on flat ground: each
  * footprint swept from its base to its top along the sun direction. White = lit.
  */
-function paintShadows(area, E, px, trees, sunDir) {
-  const make = () => {
-    const c = document.createElement('canvas');
-    c.width = c.height = px;
-    return [c, c.getContext('2d')];
-  };
-  const [raw, g] = make();
-  const s = px / (2 * E);
+function paintShadows(area, G, trees, sunDir) {
+  const [raw, g, place, s] = frameCanvas(G, 0.25);
   g.fillStyle = '#fff';
-  g.fillRect(0, 0, px, px);
+  g.fillRect(0, 0, raw.width, raw.height);
   if (!sunDir || sunDir.y <= 0.05) return raw;
-  g.setTransform(s, 0, 0, s, E * s, E * s);
+  place();
   const ox = -sunDir.x / sunDir.y, oz = -sunDir.z / sunDir.y; // ground offset per metre of height
   g.fillStyle = '#000';
   const casters = [...area.buildings.filter((b) => !b.hasParts), ...(area.parts || [])];
@@ -603,7 +620,7 @@ function paintShadows(area, E, px, trees, sunDir) {
     g.fill();
   }
   // Soften everything in one pass.
-  const [out, o] = make();
+  const [out, o] = frameCanvas(G, 0.25);
   o.filter = `blur(${Math.max(1, 0.9 * s).toFixed(2)}px)`;
   o.drawImage(raw, 0, 0);
   return out;

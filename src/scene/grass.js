@@ -15,7 +15,7 @@ uniform vec3 uCam;
 uniform float uCell;
 uniform float uN;
 uniform float uRadius;
-uniform float uExtent;
+uniform vec4 uFrame; // ground texture: center x, z and half-sizes x, z (m)
 uniform sampler2D uLawn;
 uniform sampler2D uGroundMap;
 uniform vec3 uGrassTint;
@@ -43,7 +43,7 @@ const GRASS_BEGIN = /* glsl */ `
 	float h3 = grassHash( cell + 41.7 );
 	vec2 base = ( cell + vec2( h1, h2 ) ) * uCell;
 	float fade = 1.0 - smoothstep( uRadius * 0.6, uRadius, length( base - uCam.xz ) );
-	vec2 guv = vec2( base.x / ( 2.0 * uExtent ) + 0.5, 0.5 - base.y / ( 2.0 * uExtent ) );
+	vec2 guv = vec2( ( base.x - uFrame.x ) / ( 2.0 * uFrame.z ) + 0.5, 0.5 - ( base.y - uFrame.y ) / ( 2.0 * uFrame.w ) );
 	float lawn = textureLod( uLawn, guv, 0.0 ).r;
 	float grow = smoothstep( 0.45, 0.7, lawn ) * fade * ( 1.0 - smoothstep( 0.15, 0.6, uSnowCover ) );
 	vec3 ground = textureLod( uGroundMap, guv, 0.0 ).rgb * uGrassTint;
@@ -77,13 +77,13 @@ const GRASS_BEGIN = /* glsl */ `
 
 /**
  * @param {object} o
- * @param {HTMLCanvasElement} o.lawn  lawn mask over the ground texture's square (white = lawn)
+ * @param {HTMLCanvasElement} o.lawn  lawn mask over the ground texture's rectangle (white = lawn)
  * @param {THREE.Texture} o.groundMap  the painted ground colour texture
- * @param {number} o.extent  half-width of that square (m)
+ * @param {{cx: number, cz: number, hx: number, hz: number}} o.frame  that rectangle: center and half-sizes (m)
  * @param {{value: THREE.Color}} o.grassTint  the ground's grass tint uniform (shared, so palettes match)
  * @returns {{ mesh, update(camera, t), setWind(weather), setFlowers(colors), dispose() }}
  */
-export function buildGrass({ lawn, groundMap, extent, grassTint, quality = 'high' }) {
+export function buildGrass({ lawn, groundMap, frame, grassTint, quality = 'high' }) {
   const radius = quality === 'high' ? 30 : 18;
   const cell = quality === 'high' ? 0.2 : 0.28;
   const N = Math.ceil((2 * radius) / cell);
@@ -97,7 +97,7 @@ export function buildGrass({ lawn, groundMap, extent, grassTint, quality = 'high
     uCell: { value: cell },
     uN: { value: N },
     uRadius: { value: radius },
-    uExtent: { value: extent },
+    uFrame: { value: new THREE.Vector4(frame.cx, frame.cz, frame.hx, frame.hz) },
     uLawn: { value: lawnTex },
     uGroundMap: { value: groundMap },
     uGrassTint: grassTint,

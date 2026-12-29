@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   parseLength, buildingHeights, lineKind, areaKind, makeProjection, bboxAround,
   assembleRings, simplifyRing, processOverpass, treeFromTags, propKind, crossingStyle, PROP_KINDS, shopKind,
+  bboxOfRect, areaBboxes, overpassQuery, areaWindows, areaBounds, placeSign,
 } from '../src/osm/process.js';
+import { groundFrame } from '../src/scene/ground.js';
 
 test('parseLength handles meters, feet and junk', () => {
   assert.equal(parseLength('12'), 12);
@@ -276,4 +278,114 @@ test('shop kinds', () => {
   assert.equal(shopKind({ shop: 'books' }), 'shop');
   assert.equal(shopKind({ shop: 'vacant' }), null);
   assert.equal(shopKind({ amenity: 'parking' }), null);
+});
+
+test('extended areas: fetch windows, kept features, bounds and the ground frame', () => {
+  const center = { lat: 40, lon: -88 };
+  const proj = makeProjection(center.lat, center.lon);
+  const extend = [[-1000, -100, -500, 100]]; // a strip west of the square, e.g. along one street
+  const [sq, strip] = areaBboxes(center, 1000, extend);
+  assert.deepEqual(sq, bboxAround(40, -88, 1000));
+  const [s, w, n, e] = strip;
+  const [nLat, wLon] = proj.toLatLon(-1000, -100);
+  const [sLat, eLon] = proj.toLatLon(-500, 100);
+  assert.ok(Math.abs(n - nLat) < 1e-9 && Math.abs(w - wLon) < 1e-9 && Math.abs(s - sLat) < 1e-9 && Math.abs(e - eLon) < 1e-9);
+  assert.deepEqual(bboxOfRect(40, -88, extend[0]), strip);
+  assert.ok(Math.abs(e - sq[1]) < 1e-9, "the strip starts at the square's west edge");
+
+  const one = overpassQuery(sq), both = overpassQuery([sq, strip]);
+  assert.match(one, /\[timeout:90\]/);
+  assert.match(both, /\[timeout:150\]/);
+  const count = (q) => (q.match(/way\["building"\]/g) || []).length;
+  assert.equal(count(one), 1);
+  assert.equal(count(both), 2, 'every statement runs once per bbox');
+
+  assert.deepEqual(areaWindows(1000, extend), [[-750, -750, 750, 750], [-1100, -200, -400, 200]]);
+  const pt = (x, z) => {
+    const [lat, lon] = proj.toLatLon(x, z);
+    return { lat, lon };
+  };
+  const box = (id, cx, cz, r) => ({ type: 'way', id, tags: { building: 'yes' }, geometry: [[cx - r, cz - r], [cx + r, cz - r], [cx + r, cz + r], [cx - r, cz + r], [cx - r, cz - r]].map(([x, z]) => pt(x, z)) });
+  const raw = { elements: [box(1, 0, 0, 10), box(2, -900, 0, 10), box(3, -900, 400, 10)] };
+  const plain = processOverpass(raw, { center, name: 'T', size: 1000 });
+  assert.deepEqual(plain.buildings.map((b) => b.id), ['way/1'], 'without the extension only the square is kept');
+  const a = processOverpass(raw, { center, name: 'T', size: 1000, extend });
+  assert.deepEqual(a.buildings.map((b) => b.id).sort(), ['way/1', 'way/2'], 'the strip keeps its own buildings, not ones beyond it');
+  assert.deepEqual(a.extend, extend);
+  assert.deepEqual(a.bounds, [-1100, -750, 750, 750]);
+  assert.deepEqual(areaBounds(a), a.bounds);
+  assert.deepEqual(areaBounds({ size: 1000 }), [-750, -750, 750, 750], 'older baked areas have no bounds');
+
+  const G = groundFrame(a, 'high');
+  assert.equal(G.cx, -175);
+  assert.equal(G.cz, 0);
+  assert.ok(G.cx - G.hx <= -1100 && G.cx + G.hx >= 750 && G.hz >= 750, 'the ground covers every window');
+  assert.ok(G.w <= 8192 && G.h <= 8192, 'texture stays under the size cap');
+  const sqG = groundFrame({ size: 1000 }, 'high');
+  assert.equal(sqG.w, 4096, 'a plain square keeps its 4096 px ground');
+});
+
+test('Campustown additions: signs, storefronts on shop buildings, bus shelters', () => {
+  const center = { lat: 40, lon: -88 };
+  const proj = makeProjection(center.lat, center.lon);
+  const pt = (x, z) => {
+    const [lat, lon] = proj.toLatLon(x, z);
+    return { lat, lon };
+  };
+  const way = (id, tags, pts) => ({ type: 'way', id, tags, geometry: pts.map(([x, z]) => pt(x, z)) });
+  const rect = (x0, z0, x1, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1], [x0, z0]];
+  const node = (id, x, z, tags) => ({ type: 'node', id, ...pt(x, z), tags });
+  const raw = {
+    elements: [
+      way(1, { highway: 'secondary', name: 'Green Street' }, [[-200, 0], [200, 0]]),
+      way(2, { highway: 'service' }, [[25, -60], [25, -5]]), // an alley right beside the bar
+      way(3, { building: 'yes', amenity: 'bar', name: 'The Den' }, rect(0, -40, 20, -10)),
+      way(4, { building: 'yes', amenity: 'pub', name: 'Quiet Pub' }, rect(-60, -40, -30, -10)),
+      node(5, 100, -8, { highway: 'bus_stop' }),
+      way(6, { building: 'yes', amenity: 'shelter', shelter_type: 'public_transport' }, rect(102, -10, 106, -8.6)),
+      way(7, { building: 'yes', amenity: 'shelter', shelter_type: 'public_transport' }, rect(-150, 8, -146, 9.4)),
+      way(8, { building: 'yes', amenity: 'shelter', shelter_type: 'picnic_shelter' }, rect(-150, 40, -140, 50)),
+    ],
+  };
+  const overrides = {
+    'Quiet Pub': {
+      shop: false,
+      signs: [
+        { text: 'QUIET', side: 'S', at: [-45, -10], y: 3, w: 4, h: 1, bg: '#112233' },
+        { text: 'PUB', blade: true, at: [-32, -10], side: 'S', y: 3.5, w: 1.2, h: 1.2 },
+        { text: 'ROOF', free: true, facing: 'E', at: [-40, -25], y: 9, w: 2, h: 2 },
+      ],
+    },
+  };
+  const a = processOverpass(raw, { center, name: 'T', size: 1000, overrides });
+
+  const den = a.shops.find((s) => s[5] === 'The Den');
+  assert.ok(den, 'a bar mapped on its building gets a storefront');
+  const [x, z, nx, nz, , , kind] = den;
+  assert.equal(kind, 'bar');
+  assert.ok(Math.abs(z + 10) < 0.3 && x > 0 && x < 20 && nz > 0.9, 'on the Green Street wall, not beside the alley');
+  assert.ok(Math.abs(nx) < 0.1);
+  assert.ok(!a.shops.some((s) => s[5] === 'Quiet Pub'), 'shop: false leaves the front to its own signs');
+
+  const [quiet, blade, roof] = a.signs;
+  assert.equal(a.signs.length, 3);
+  assert.deepEqual(quiet.n, [0, 1], 'snapped to the south wall, facing out');
+  assert.ok(Math.abs(quiet.p[0] + 45) < 0.01 && Math.abs(quiet.p[1] + 10 - 0.06) < 0.01, 'just proud of the wall at `at`');
+  assert.equal(quiet.bg, '#112233');
+  assert.ok(!quiet.two);
+  assert.equal(blade.two, 1, 'a blade sign reads from both sides');
+  assert.ok(Math.abs(blade.n[1]) < 0.01 && Math.abs(Math.abs(blade.n[0]) - 1) < 0.01, 'and turns to face along the street');
+  assert.ok(Math.abs(blade.p[1] + 10 - (1.2 / 2 + 0.25)) < 0.01, 'sticking out from the wall');
+  assert.deepEqual(roof.p, [-40, -25]);
+  assert.deepEqual(roof.n, [1, 0]);
+  assert.equal(roof.two, 1);
+  assert.equal(placeSign({ text: 'x', free: true }, a.buildings[0]), null, 'a free sign needs a spot');
+
+  const bus = PROP_KINDS.indexOf('bus');
+  const stops = a.props.filter((p) => p[2] === bus);
+  assert.equal(stops.length, 2, 'the shelter beside the stop joins it; the lone one becomes a stop');
+  assert.ok(stops.every((p) => p[4] === 1), 'both with a shelter');
+  assert.ok(stops.some((p) => Math.abs(p[0] - 100) < 0.2), 'the mapped stop keeps its place');
+  assert.ok(!a.buildings.some((b) => b.id === 'way/6' || b.id === 'way/7'), 'bus shelters are not blocks');
+  assert.ok(a.buildings.some((b) => b.id === 'way/8'), 'other shelters stay buildings');
 });

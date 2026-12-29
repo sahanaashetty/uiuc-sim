@@ -2,6 +2,7 @@
 // frame copies the window around the player and draws a heading arrow on top.
 
 import { GROUND_COLORS } from '../scene/ground.js';
+import { areaBounds } from '../osm/process.js';
 
 const css = (c) => (typeof c === 'number' ? `#${c.toString(16).padStart(6, '0')}` : c);
 
@@ -18,14 +19,19 @@ export class Minimap {
   }
 
   setArea(area) {
-    const extent = area.size * 0.9; // half-width drawn
-    const px = 2048;
-    const scale = px / (extent * 2); // px per meter
+    // Everything the data covers, plus a margin; a square area gets 2048 px across, a longer one keeps
+    // that detail up to 4096 px a side.
+    const [x0, z0, x1, z1] = areaBounds(area);
+    const m = area.size * 0.15;
+    const ox = x0 - m, oz = z0 - m; // world point at the canvas's top left
+    const wm = x1 - x0 + 2 * m, hm = z1 - z0 + 2 * m;
+    const scale = Math.min(2048 / (area.size * 1.8), 4096 / Math.max(wm, hm)); // px per meter
     const c = document.createElement('canvas');
-    c.width = c.height = px;
+    c.width = Math.round(wm * scale);
+    c.height = Math.round(hm * scale);
     const g = c.getContext('2d');
-    const X = (x) => (x + extent) * scale;
-    const Z = (z) => (z + extent) * scale;
+    const X = (x) => (x - ox) * scale;
+    const Z = (z) => (z - oz) * scale;
     const path = (f) => {
       g.moveTo(X(f[0]), Z(f[1]));
       for (let i = 2; i < f.length; i += 2) g.lineTo(X(f[i]), Z(f[i + 1]));
@@ -33,7 +39,7 @@ export class Minimap {
     };
 
     g.fillStyle = css(GROUND_COLORS.base);
-    g.fillRect(0, 0, px, px);
+    g.fillRect(0, 0, c.width, c.height);
     for (const a of area.areas) {
       g.beginPath();
       path(a.outer);
@@ -66,7 +72,7 @@ export class Minimap {
       g.fill('evenodd');
       g.stroke();
     }
-    this.map = { canvas: c, extent, scale };
+    this.map = { canvas: c, ox, oz, scale };
   }
 
   draw(x, z, yaw) {
@@ -79,12 +85,12 @@ export class Minimap {
     ctx.fillRect(0, 0, w, w);
     if (!this.map) return;
 
-    const { extent, scale } = this.map;
+    const { ox, oz, scale } = this.map;
     const range = this.ranges[this.rangeIdx];
     const k = w / (range * 2); // canvas px per meter
     const src = range * 2 * scale;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(this.map.canvas, (x - range + extent) * scale, (z - range + extent) * scale, src, src, 0, 0, w, w);
+    ctx.drawImage(this.map.canvas, (x - range - ox) * scale, (z - range - oz) * scale, src, src, 0, 0, w, w);
 
     // Heading arrow at the center.
     const c = w / 2;

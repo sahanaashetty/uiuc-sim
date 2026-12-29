@@ -8,7 +8,7 @@ import { buildGround } from './ground.js';
 import { buildTrees } from './trees.js';
 import { buildProps } from './props.js';
 import { buildWater, inChannel, coveredByChannels, outsideChannels } from './water.js';
-import { buildShops } from './shops.js';
+import { buildShops, buildSigns } from './shops.js';
 import { buildGrass } from './grass.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
@@ -54,11 +54,12 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   lap('buildings');
   const props = buildProps(site, { quality });
   const shops = buildShops(area.shops || []);
+  const signs = buildSigns(area.signs || []);
   lap('props');
 
   const group = new THREE.Group();
   group.name = 'world';
-  group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group);
+  group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group, signs.group);
   if (pick.mesh) group.add(pick.mesh);
   stylizeObject(group); // every material follows the render style's lighting (styles.js)
 
@@ -66,7 +67,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   let grass = null;
   const ensureGrass = () => {
     if (!grass) {
-      grass = buildGrass({ lawn: ground.lawnMask(), groundMap: ground.map, extent: ground.extent, grassTint: ground.grassTint, quality });
+      grass = buildGrass({ lawn: ground.lawnMask(), groundMap: ground.map, frame: ground.frame, grassTint: ground.grassTint, quality });
       group.add(grass.mesh);
       if (weather) grass.setWind(weather);
     }
@@ -76,7 +77,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   let weather = null;
   // Tree colours follow the season and the weather (wet greens in rain, bare branches under snow).
   const conditions = { season: seasonOf(new Date()), rain: false, snow: false };
-  const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles;
+  const baseTriangles = buildings.triangles + treeLayer.triangles + props.triangles + water.triangles + shops.triangles + signs.triangles;
 
   const world = {
     group,
@@ -91,6 +92,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       buildings.setNight(night);
       props.setNight(night);
       shops.setNight(night);
+      signs.setNight(night);
     },
     setLiveShadow(x, z, r) {
       ground.setLiveShadow(x, z, r);
@@ -144,6 +146,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
       ground.dispose();
       water.dispose();
       shops.dispose();
+      signs.dispose();
       grass?.dispose();
       noise.dispose();
     },

@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
-import { recipeHeight, recipeBays, recipeClass, RECIPE_BAYS } from '../src/scene/textures.js';
+import { recipeHeight, recipeBays, recipeClass, RECIPE_BAYS, RECIPE_WALLS } from '../src/scene/textures.js';
 import { STYLES, toneMappingFor } from '../src/scene/styles.js';
 
 const WINDOWS = ['rect', 'arch', 'seg', 'none'];
 const HEADS = ['keystone', 'stone', 'brick', 'cornice', 'surround', 'hood', 'voussoir', 'brickArch', 'none'];
-const WALLS = ['brick', 'flemish', 'rough', 'ashlar', 'terracotta', 'plain'];
+const WALLS = RECIPE_WALLS;
 
 test('recipe helpers: height, bays and palette class', () => {
   const r = { bay: 5, wall: 'flemish', floors: [{ h: 4 }, { h: 3.5 }, {}] };
@@ -22,10 +22,14 @@ test('recipe helpers: height, bays and palette class', () => {
 /** Every facade recipe in a place file: the building's own, per side, and on gable fronts. */
 function recipesIn(place) {
   const out = [];
-  for (const [name, look] of Object.entries(place.overrides || {})) {
+  const add = (name, look) => {
     if (look.facade) out.push([name, look.facade]);
     for (const [side, st] of Object.entries(look.sides || {})) if (typeof st === 'object') out.push([`${name} ${side}`, st]);
     for (const f of look.features || []) if (f.facade) out.push([`${name} ${f.type} ${f.side}`, f.facade]);
+  };
+  for (const [name, look] of Object.entries(place.overrides || {})) {
+    add(name, look);
+    (look.parts || []).forEach((part, i) => add(`${name} part ${i + 1}`, part));
   }
   return out;
 }
@@ -44,10 +48,19 @@ test('researched facades in the UIUC place file are well formed', () => {
       assert.ok(WINDOWS.includes(f.win || 'rect'), `${at}: window kind ${f.win}`);
       if (f.head) assert.ok(HEADS.includes(f.head), `${at}: head ${f.head}`);
       if (f.wall) assert.ok(WALLS.includes(f.wall), `${at}: wall ${f.wall}`);
-      if ((f.win || 'rect') === 'none') return;
-      const n = f.n ?? 1, w = f.w ?? 1.3, gap = f.gap ?? 0.35;
-      assert.ok(n * w + (n - 1) * gap < R.bay, `${at}: windows fit in a ${R.bay} m bay`);
-      assert.ok((f.sill ?? 0.9) + (f.wh ?? 2.2) <= (f.h ?? 3.6) + 0.05, `${at}: window fits in its floor`);
+      for (const st of f.strips || []) {
+        assert.ok(WALLS.includes(st.wall || 'plain'), `${at}: strip wall ${st.wall}`);
+        assert.ok(Math.abs(st.offset ?? 0) + (st.w ?? 3) / 2 <= R.bay / 2 + 0.01, `${at}: strip inside its bay`);
+      }
+      // Each window group (or the floor itself) must fit in its bay, off-centre groups included.
+      for (const G of f.groups || [null]) {
+        const g = G ? { ...f, ...G } : f;
+        if ((g.win || 'rect') === 'none') continue;
+        const n = g.n ?? 1, w = g.w ?? 1.3, gap = g.gap ?? 0.35;
+        const half = (n * w + (n - 1) * gap) / 2;
+        assert.ok(Math.abs(g.offset ?? 0) + half < R.bay / 2, `${at}: windows fit in a ${R.bay} m bay`);
+        assert.ok((g.sill ?? 0.9) + (g.wh ?? 2.2) <= (f.h ?? 3.6) + 0.05, `${at}: window fits in its floor`);
+      }
     });
   }
 });
