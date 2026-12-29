@@ -186,7 +186,10 @@ export function buildGround(area, { quality = 'high', noise, anisotropy = 4, tre
         vec3 snowCol = mix(vec3(0.85, 0.88, 0.93), vec3(0.97, 0.98, 1.0), clamp(0.55 + 0.5 * (nB - 0.5) + 0.6 * (nC - 0.5), 0.0, 1.0));
         diffuseColor.rgb = mix(diffuseColor.rgb, snowCol, clamp(snowK, 0.0, 1.0));
         float live = uLive.z > 0.0 ? smoothstep(uLive.z * 0.55, uLive.z * 0.85, length(w - uLive.xy)) : 1.0;
-        diffuseColor.rgb *= mix(vec3(1.0), uShadeCol, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));`,
+        vec3 shadeK = mix(vec3(1.0), uShadeCol, (1.0 - texture2D(uShade, vMapUv).r) * live * (1.0 - 0.85 * uOvercast));
+        diffuseColor.rgb *= shadeK;
+        // The moon's baked shadows don't dim lamplight (styles.js).
+        #define LAMP_ON ( diffuseColor.rgb / max( shadeK, vec3( 0.05 ) ) )`,
       )
       // Wet car parks and paving reflect the sky; lawns only look damp.
       .replace('#include <opaque_fragment>', `${wetSheen('nC + 0.35 * (nA - 0.5)', '0.12 + 0.88 * hard')}\n#include <opaque_fragment>`);

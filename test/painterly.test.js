@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { cardRanks, cardShare, crownsOf, LEAVES } from '../src/scene/crowns.js';
 import { cloudPixels } from '../src/scene/clouds.js';
 import { bladeShare } from '../src/scene/grass.js';
+import { lampGrid, setLamps, setPaintUniforms, paintUniforms, LIT_GLASS } from '../src/scene/painterly.js';
 
 test('distant crowns use fewer cards, evenly thinned', () => {
   assert.equal(cardShare(10), 1);
@@ -70,4 +71,61 @@ test('the grass thins with distance, smoothly and never to nothing', () => {
   }
   assert.equal(bladeShare(0), 1, 'every blade at your feet');
   assert.ok(last > 0 && last < 0.5, `far lawns keep some of their blades (${last})`);
+});
+
+/** The lamps (counted from 0) a lamp grid lists for the square a point is in. */
+function lampsAt(grid, x, z, cell = 4) {
+  const i = Math.floor((x - grid.x0) / cell), j = Math.floor((z - grid.z0) / cell);
+  if (i < 0 || j < 0 || i >= grid.w || j >= grid.h) return [];
+  const o = (j * grid.w + i) * 4;
+  return [...grid.ids.subarray(o, o + 4)].filter(Boolean).map((n) => n - 1);
+}
+
+test('every lamp that reaches a spot is listed there', () => {
+  const lamps = [[0, 4, 0, 13], [9, 4, 3, 13], [-20, 8, 11, 16], [61.3, 2, -40.7, 6.5]];
+  const grid = lampGrid(lamps);
+  let lit = 0;
+  for (let x = -45; x < 75; x += 1.3)
+    for (let z = -55; z < 40; z += 1.3) {
+      const here = lampsAt(grid, x, z);
+      lamps.forEach(([lx, ly, lz, reach], n) => {
+        if (Math.hypot(x - lx, ly, z - lz) >= reach) return;
+        lit++;
+        assert.ok(here.includes(n), `lamp ${n} at ${x.toFixed(1)}, ${z.toFixed(1)}`);
+      });
+    }
+  assert.ok(lit > 500);
+  assert.deepEqual([...grid.spots.subarray(8, 12)], [-20, 8, 11, 16], 'the third lamp, as the shader reads it');
+});
+
+test('where more than four lamps reach, the four that light the ground best count', () => {
+  const lamps = Array.from({ length: 9 }, (_, i) => [2 + i * 1.5, 4, 2, 20]);
+  const grid = lampGrid(lamps.slice().reverse()); // listed farthest first
+  const x0 = Math.floor((2 - grid.x0) / 4) * 4 + grid.x0 + 2, z0 = Math.floor((2 - grid.z0) / 4) * 4 + grid.z0 + 2;
+  const far = (n) => Math.hypot(lamps[8 - n][0] - x0, lamps[8 - n][2] - z0);
+  const here = lampsAt(grid, 2, 2);
+  assert.equal(here.length, 4);
+  const best = lamps.map((_, n) => n).sort((a, b) => far(a) - far(b)).slice(0, 4);
+  assert.deepEqual(here, best);
+});
+
+test('lamps light the scene in Painterly at night only', () => {
+  const look = { night: 1 }, sunDir = new THREE.Vector3(0, 1, 0);
+  const lit = (o) => {
+    setPaintUniforms({ on: true, look, sunDir, overcast: 0, season: 'fall', ...o });
+    return paintUniforms.uLampGrid.value.w;
+  };
+  assert.equal(lit({}), 1);
+  assert.equal(lit({ on: false }), 0, 'another style');
+  assert.equal(lit({ look: { night: 0 } }), 0, 'by day');
+
+  setLamps([[10, 4, 20, 13]]);
+  assert.deepEqual([paintUniforms.uLampGrid.value.x, paintUniforms.uLampGrid.value.y], [-3, 7]);
+  assert.equal(paintUniforms.uLampSpots.value.image.data[2], 20);
+  setLamps([]); // an area without lamps: one empty square
+  assert.deepEqual([...paintUniforms.uLampCells.value.image.data], [0, 0, 0, 0]);
+});
+
+test('lit windows change nothing unless the lamps are on', () => {
+  for (const [kind, glsl] of Object.entries(LIT_GLASS)) assert.match(glsl.trim(), /^if \( uLampGrid\.w > 0\.5 \) \{[^]*\}$/, kind);
 });

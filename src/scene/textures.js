@@ -1376,10 +1376,24 @@ export function makeNoiseTexture(size = 256, seed = 1820) {
   return t;
 }
 
-/** Soft round glow for lamp light pools at night. */
-export function makeGlowTexture() {
+/** Soft round glow for lamp light pools at night; `soft` (Painterly): a pale gold heart fading out through amber, with no edge. */
+export function makeGlowTexture({ soft = false } = {}) {
   const S = 128;
   const [c, g] = canvas(S, S);
+  if (soft) {
+    const img = g.createImageData(S, S);
+    for (let y = 0; y < S; y++)
+      for (let x = 0; x < S; x++) {
+        const d = Math.min(1, Math.hypot(x + 0.5 - S / 2, y + 0.5 - S / 2) / (S / 2));
+        const a = 0.75 * (1 - d) ** 2 * Math.exp(-4.5 * d);
+        img.data.set([255, 225 - 75 * d ** 0.6, 165 - 120 * d ** 0.6, 0], (y * S + x) * 4);
+        img.data[(y * S + x) * 4 + 3] = Math.round(a * 255 + ((x * 7 + y * 13) % 16) / 16 - 0.5);
+      }
+    g.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
   const grad = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
   grad.addColorStop(0, 'rgba(255,214,150,0.85)');
   grad.addColorStop(0.35, 'rgba(255,200,130,0.35)');

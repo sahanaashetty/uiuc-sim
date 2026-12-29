@@ -5,7 +5,7 @@
 // thinning: distant crowns draw fewer, larger cards. The shadow pass uses the same cards.
 
 import * as THREE from 'three';
-import { paintUniforms } from './painterly.js';
+import { paintUniforms, PAINT_GLSL } from './painterly.js';
 import { weatherUniforms } from './weather.js';
 import { rng } from './geo.js';
 
@@ -112,6 +112,7 @@ varying vec3 vTint;
 varying vec2 vInfo;
 varying float vFogD;
 varying vec3 vW;
+${PAINT_GLSL}
 void main() {
 	vec4 t = texture2D( uMap, vLeaf );
 	float cover = ( t.a - 0.5 ) / max( fwidth( t.a ), 0.001 ) + 0.5; // a leaf edge one pixel wide
@@ -132,6 +133,8 @@ void main() {
 	// Light coming through thin leaves when the sun is behind the tree.
 	col += lit * 0.45 * pow( max( dot( normalize( vW - cameraPosition ), uSunD ), 0.0 ), 4.0 ) * t.r;
 	col = mix( col, mix( vec3( 0.55, 0.66, 0.85 ), vec3( 0.97 ), smoothstep( 0.4, 0.7, v ) ), uSnowCover * smoothstep( 0.35, 0.6, n.y + ( t.r - 0.6 ) * 0.5 ) );
+	// Lamplight at night: strongest on the leaves that lie on top, and some of it comes through from behind.
+	if ( uLampGrid.w > 0.5 ) col += mix( vTint, vec3( 0.9 ), 0.7 * uSnowCover ) * lampLight( vW, n, 0.7 ) * ( 0.25 + 0.75 * t.r );
 	col = mix( col, fogColor * 0.86, 0.55 * ( 1.0 - exp( - vFogD * 0.0042 ) ) ); // haze
 	col = mix( col, fogColor, 1.0 - exp( - fogDensity * fogDensity * vFogD * vFogD ) );
 	gl_FragColor = vec4( col, clamp( cover, 0.0, 1.0 ) );
@@ -221,6 +224,10 @@ export function buildCrowns(rec, uTime, { antialias = true } = {}) {
     uSunD: paintUniforms.uSunD,
     uLeafSun: paintUniforms.uLeafSun,
     uLeafSky: paintUniforms.uLeafSky,
+    uLampCells: paintUniforms.uLampCells,
+    uLampSpots: paintUniforms.uLampSpots,
+    uLampGrid: paintUniforms.uLampGrid,
+    uLampLight: paintUniforms.uLampLight,
     fogColor: { value: new THREE.Color() },
     fogDensity: { value: 0 },
   };

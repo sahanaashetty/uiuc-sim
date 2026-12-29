@@ -47,10 +47,11 @@ export function buildProps(area, { quality = 'high' } = {}) {
   const fences = new GeoBuilder();
   const panes = new GeoBuilder(); // bus stops' glass, maps and signs
   const halos = [];
+  const lamps = []; // what gives light at night: [x, y, z, reach (m)] (painterly.js)
   const circles = [];
   const segments = [];
   const usa = area.center && area.center.lat > 24 && area.center.lat < 50 && area.center.lon > -125 && area.center.lon < -66;
-  const ctx = { solid, globes, pools, panes, halos, circles, segments, usa, lines: area.lines || [] };
+  const ctx = { solid, globes, pools, panes, halos, lamps, circles, segments, usa, lines: area.lines || [] };
 
   for (const [x, z, k, yaw = 0, extra = 0] of area.props || []) {
     const kind = PROP_KINDS[k];
@@ -78,6 +79,7 @@ export function buildProps(area, { quality = 'high' } = {}) {
   add(globes.mesh(globeMat, { name: 'lamp-globes' }), false);
 
   const glow = makeGlowTexture();
+  const softGlow = makeGlowTexture({ soft: true });
   const poolMesh = pools.mesh(
     new THREE.MeshBasicMaterial({ map: glow, color: C('#ffcf96'), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }),
     { castShadow: false, receiveShadow: false, name: 'lamp-pools' },
@@ -104,21 +106,33 @@ export function buildProps(area, { quality = 'high' } = {}) {
   let planters = null;
   const poolColor = poolMesh ? poolMesh.material.color.clone() : null;
   const haloColor = haloPoints ? haloPoints.material.color.clone() : null;
+  let lit = false, painted = false; // painted: lamps light the ground themselves (painterly.js), so no glow is laid on it
+  const showGlow = () => {
+    if (poolMesh) poolMesh.visible = lit && !painted;
+    if (haloPoints) haloPoints.visible = lit;
+  };
 
   return {
     group,
     circles,
     segments,
+    lamps,
     triangles: solid.triangles + hedges.triangles + fences.triangles + globes.triangles,
     setNight(night) {
       globeMat.emissiveIntensity = night ? 1.7 : 0;
-      if (poolMesh) poolMesh.visible = night;
-      if (haloPoints) haloPoints.visible = night;
+      lit = night;
+      showGlow();
     },
     /** Lamp light colours from a style's palette (styles.js); null restores them. */
     setPalette(p) {
       if (poolMesh) poolMesh.material.color.set(p?.lampPool || poolColor);
-      if (haloPoints) haloPoints.material.color.set(p?.lampPool || haloColor);
+      painted = !!p?.lamplight;
+      if (haloPoints) {
+        haloPoints.material.color.set(painted ? '#ffffff' : p?.lampPool || haloColor);
+        haloPoints.material.map = painted ? softGlow : glow;
+        haloPoints.material.size = painted ? 6 : 3.2;
+      }
+      showGlow();
     },
     setPlanters(on) {
       if (on && !planters && area.doors?.length) {
@@ -306,7 +320,7 @@ const PROPS = {
     }
   },
 
-  lamp({ solid, globes, pools, halos, circles }, x, z) {
+  lamp({ solid, globes, pools, halos, lamps, circles }, x, z) {
     solid.cylinder(x, 0, z, 0.16, 0.11, 0.55, 8, COL.iron);
     solid.cylinder(x, 0.55, z, 0.065, 0.05, 3.55, 6, COL.iron);
     solid.cylinder(x, 4.05, z, 0.12, 0.1, 0.1, 8, COL.iron);
@@ -315,11 +329,12 @@ const PROPS = {
     const r = 6.5;
     pools.quad([x - r, 0.03, z - r], [x + r, 0.03, z - r], [x + r, 0.03, z + r], [x - r, 0.03, z + r], C('#ffffff'), [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
     halos.push(x, 4.42, z);
+    lamps.push([x, 4.42, z, 13]);
     circles.push([x, z, 0.18]);
   },
 
   /** A bus stop's sign on its pole and, at the bigger stops, a glass shelter open to the road. */
-  bus({ solid, globes, pools, panes, segments, circles }, x, z, yaw, shelter) {
+  bus({ solid, globes, pools, panes, lamps, segments, circles }, x, z, yaw, shelter) {
     const P = placer(x, z, yaw);
     const box = (lx, y, lz, w, h, d, c, to = solid) => {
       const [px, pz] = P(lx, lz);
@@ -374,6 +389,7 @@ const PROPS = {
       box(0, 2.18, -0.95, 3.72, 0.1, 0.05, black);
       box(0, 2.42, 0.1, 2.6, 0.03, 0.09, C('#f4efe2'), globes);
       const [gx, gz] = P(0, 0.2), r = 3.2;
+      lamps.push([gx, 2.36, gz, 6.5]);
       pools.quad([gx - r, 0.03, gz - r], [gx + r, 0.03, gz - r], [gx + r, 0.03, gz + r], [gx - r, 0.03, gz + r], COL.white, [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
       // A slatted bench, and a map beside it that shows on both sides of the glass.
       for (const lz of [-0.52, -0.4, -0.28]) box(-0.78, 0.44, lz, 1.4, 0.03, 0.09, COL.iron);
@@ -569,7 +585,7 @@ const PROPS = {
   },
 
   /** A tall street light: one lantern on a swan-neck arm over the road, a small one over the sidewalk, and a banner between. */
-  banner({ solid, globes, pools, halos, circles }, x, z, yaw) {
+  banner({ solid, globes, pools, halos, lamps, circles }, x, z, yaw) {
     const P = placer(x, z, yaw);
     const black = C('#1d2022');
     const at = (lz, y) => {
@@ -588,6 +604,7 @@ const PROPS = {
       solid.cylinder(lx, ly - 0.34 * k, lz, 0.24 * k, 0.05 * k, 0.36 * k, 10, black);
       globes.cylinder(lx, ly - 0.68 * k, lz, 0.07 * k, 0.21 * k, 0.34 * k, 10, C('#f4efe2'));
       halos.push(lx, ly - 0.52 * k, lz);
+      lamps.push([lx, ly - 0.52 * k, lz, k * 16]);
       pools.quad([lx - r, 0.03, lz - r], [lx + r, 0.03, lz - r], [lx + r, 0.03, lz + r], [lx - r, 0.03, lz + r], C('#ffffff'), [0, 1, 0], [[0, 0], [1, 0], [1, 1], [0, 1]]);
     }
     // The banner hangs out toward the road and faces along the street.

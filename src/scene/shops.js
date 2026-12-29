@@ -478,11 +478,11 @@ vec3 street( vec3 from, vec3 m, vec3 n, float blur ) {
   return mat;
 }
 
-/** Builds storefronts for area.shops. Returns { group, segments, triangles, setNight(night), dispose() }. */
+/** Builds storefronts for area.shops. Returns { group, segments, lamps, triangles, setNight(night), dispose() }. */
 export function buildShops(shops = []) {
   const group = new THREE.Group();
   group.name = 'shops';
-  if (!shops.length) return { group, segments: [], triangles: 0, setNight() {}, dispose() {} };
+  if (!shops.length) return { group, segments: [], lamps: [], triangles: 0, setNight() {}, dispose() {} };
   const styles = shops.map(frontStyle);
   const atlas = makeSignAtlas(shops, styles);
 
@@ -490,6 +490,7 @@ export function buildShops(shops = []) {
   const glass = new GeoBuilder();
   const signs = new GeoBuilder();
   const segments = [];
+  const lamps = []; // light from the windows onto the sidewalk at night: [x, y, z, reach (m)] (painterly.js)
   const C = (hex) => new THREE.Color(hex);
   const frameC = C('#2b2e30'), white = C('#f1eee6'), backC = C('#1b1b1b'), steelC = C('#9aa0a3');
   const rect4 = (uv) => [[uv[0], uv[2]], [uv[1], uv[2]], [uv[1], uv[3]], [uv[0], uv[3]]];
@@ -511,6 +512,8 @@ export function buildShops(shops = []) {
     const cells = SCENES[kind] || SCENES.shop;
     const inside = { r: nx, g: nz, b: cells[h % cells.length] + 8 * Math.min(127, Math.round(w * 10)) + 1024 * ((h >>> 9) % 64) };
     const pane = (u0, o0, u1, o1, y0, n) => glass.quad(P(u0, y0, o0), P(u1, y0, o1), P(u1, H, o1), P(u0, H, o0), inside, n, [[u0 + hw, D - o0], [u1 + hw, D - o1], [u1 + hw, D - o1], [u0 + hw, D - o0]]);
+
+    for (let k = 0, n = Math.max(1, Math.round(w / 4)); k < n; k++) lamps.push([...P(-hw + (w * (k + 0.5)) / n, 2, -0.6), 6.5]);
 
     // Piers at both ends and a head beam carry the front out from the wall.
     const pw = 0.28;
@@ -616,6 +619,7 @@ export function buildShops(shops = []) {
   return {
     group,
     segments,
+    lamps,
     triangles,
     setNight(night) {
       lit.value = night ? 1 : 0;

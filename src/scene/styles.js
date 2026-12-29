@@ -18,7 +18,7 @@
 
 import * as THREE from 'three';
 import { weatherUniforms, WEATHER_GLSL } from './weather.js';
-import { paintUniforms, PAINT_GLSL, MASONRY_GLSL } from './painterly.js';
+import { paintUniforms, PAINT_GLSL, MASONRY_GLSL, LIT_GLASS } from './painterly.js';
 
 // Colour targets per surface (sRGB). Each module tints its realistic colours onto these, so
 // per-building variation survives. Foliage colours are by tint group (trees.js): maple, oak,
@@ -27,7 +27,7 @@ const PAINTERLY = {
   grass: '#9fd46a', asphalt: '#7d8597', path: '#e9d9b4', pavers: '#c98a6c', curb: '#e8dcc0',
   brick: '#c27f66', stone: '#f4e9d0', buff: '#ecd7a6', concrete: '#e4d8c0', glass: '#8fc6d2',
   roof: '#6f8fb0', roofFlat: '#c2b8a6', roofMetal: '#5e8c86', trim: '#f4ead0', bark: '#6e5a4e',
-  windows: '#ffd58a', lampPool: '#ffc46b',
+  windows: '#ffd58a', lampPool: '#ffc46b', lamplight: true, // lamps light what is around them (painterly.js)
   foliage: ['#7dbe5a', '#5fa352', '#9fd46a', '#74b85c', '#2f5e58', '#8bc968'],
   rainFoliage: '#4e8a62',
   fall: ['#e89a3c', '#d2553a', '#f2c14e'],
@@ -255,6 +255,14 @@ const BRUSH = `
 		diffuseColor.rgb *= mix( vec3( 1.0 ), mix( vec3( 1.05, 1.0, 0.93 ), vec3( 0.94, 1.0, 1.06 ), b1 ), uBrush * 0.7 );
 	}`;
 
+// Lamps light the walls, trees and lawns around them (Painterly at night). LAMP_ON: the colour they fall
+// on, for a material whose own colour has the moon's shadows in it (ground.js).
+const LAMPLIGHT = `
+	#ifndef LAMP_ON
+		#define LAMP_ON diffuseColor.rgb
+	#endif
+	if ( uLampGrid.w > 0.5 ) outgoingLight += LAMP_ON * lampLight( vStyleW, inverseTransformDirection( normal, viewMatrix ), 0.1 );`;
+
 // three's fog, plus aerial perspective: with distance, colours lose saturation and drift toward the sky.
 const AERIAL_FOG = `
 #ifdef USE_FOG
@@ -279,7 +287,8 @@ const AERIAL_FOG = `
 /**
  * Gives a Lambert material the style and weather uniforms, keeping any shader patch it already has.
  * Materials that draw their own weather (the painted ground) set `userData.noSnow`; walls of brick, stone
- * and concrete, whose geometry has a `wall` attribute (geo.js wallSpans), set `userData.masonry`.
+ * and concrete, whose geometry has a `wall` attribute (geo.js wallSpans), set `userData.masonry`; what has
+ * windows that light up at night sets `userData.litGlass` to one of LIT_GLASS (painterly.js).
  */
 export function stylizeMaterial(mat) {
   if (!mat?.isMeshLambertMaterial || mat.userData.styled || !STYLED_LAMBERT) return mat;
@@ -298,6 +307,8 @@ export function stylizeMaterial(mat) {
       .replace('#include <common>', `#include <common>\n${WEATHER_GLSL}\n${PAINT_GLSL}\nvarying vec3 vStyleW;\nuniform float uBrush;\nuniform float uAerial;\nuniform sampler2D uStyleNoise;`)
       .replace('#include <lights_lambert_pars_fragment>', STYLED_LAMBERT)
       .replace('#include <color_fragment>', `#include <color_fragment>${BRUSH}${masonry ? MASONRY_GLSL : ''}`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>${LIT_GLASS[mat.userData.litGlass] || ''}`)
+      .replace('#include <envmap_fragment>', `${LAMPLIGHT}\n#include <envmap_fragment>`)
       .replace('#include <fog_fragment>', AERIAL_FOG);
     if (masonry) {
       shader.vertexShader = shader.vertexShader
@@ -307,7 +318,7 @@ export function stylizeMaterial(mat) {
     }
     if (!ownWeather) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>${WEATHER_SURFACE}`);
   };
-  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}${masonry ? '|masonry' : ''}`;
+  mat.customProgramCacheKey = () => `${prevKey}|styled${ownWeather ? '|ownweather' : ''}${masonry ? '|masonry' : ''}${mat.userData.litGlass ? `|${mat.userData.litGlass}` : ''}`;
   return mat;
 }
 

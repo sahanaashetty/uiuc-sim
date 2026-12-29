@@ -1,11 +1,65 @@
 // What the Painterly style's shaders share: the sun's direction, the light and shade on leaves,
-// the cloud shadows that drift over the ground, and the lawn's colours. Grass blades (grass.js)
-// and the painted ground (ground.js) both colour the lawn with lawnColor(), so they always match.
-// Tree crowns are in crowns.js and the cumulus in clouds.js. Everything is made in code.
+// the cloud shadows that drift over the ground, the lawn's colours, and lamplight at night. Grass
+// blades (grass.js) and the painted ground (ground.js) both colour the lawn with lawnColor(), so they
+// always match. Tree crowns are in crowns.js and the cumulus in clouds.js. Everything is made in code.
 
 import * as THREE from 'three';
 
 const C = (hex) => new THREE.Color(hex);
+
+const LAMP_CELL = 4; // m
+const LAMP_ROW = 64; // lamps in a row of the lamp texture
+
+/**
+ * Which lamps light each spot: a grid of squares over the area, each listing the lamps that reach it.
+ * @param {number[][]} lamps  [x, y, z, reach (m)] each
+ * @returns {{ x0, z0, w, h, ids: Uint16Array, spots: Float32Array }}  the grid's corner and size; for each
+ *   square four lamp numbers counted from 1 (0: no more), those that light the ground there best; the lamps
+ */
+export function lampGrid(lamps) {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, , z, reach] of lamps) {
+    box[0] = Math.min(box[0], x - reach);
+    box[1] = Math.min(box[1], z - reach);
+    box[2] = Math.max(box[2], x + reach);
+    box[3] = Math.max(box[3], z + reach);
+  }
+  const [x0, z0] = lamps.length ? box : [0, 0];
+  const w = lamps.length ? Math.ceil((box[2] - x0) / LAMP_CELL) : 1, h = lamps.length ? Math.ceil((box[3] - z0) / LAMP_CELL) : 1;
+  const ids = new Uint16Array(w * h * 4);
+  const light = new Float32Array(w * h * 4); // how much light each listed lamp gives the square
+  lamps.forEach(([x, y, z, reach], n) => {
+    const [i0, i1] = [x - reach - x0, x + reach - x0].map((v) => Math.min(w - 1, Math.floor(v / LAMP_CELL)));
+    const [j0, j1] = [z - reach - z0, z + reach - z0].map((v) => Math.min(h - 1, Math.floor(v / LAMP_CELL)));
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        // From the middle of the square; the lamp may reach no more of it than a corner.
+        const d = Math.hypot(x0 + (i + 0.5) * LAMP_CELL - x, y, z0 + (j + 0.5) * LAMP_CELL - z);
+        const v = Math.max(1e-6, 1 - d / reach) ** 2;
+        const o = (j * w + i) * 4;
+        let k = 4;
+        while (k > 0 && (ids[o + k - 1] === 0 || light[o + k - 1] < v)) k--;
+        if (k === 4) continue;
+        ids.copyWithin(o + k + 1, o + k, o + 3);
+        light.copyWithin(o + k + 1, o + k, o + 3);
+        ids[o + k] = n + 1;
+        light[o + k] = v;
+      }
+  });
+  const spots = new Float32Array(LAMP_ROW * Math.max(1, Math.ceil(lamps.length / LAMP_ROW)) * 4);
+  lamps.forEach((l, n) => spots.set(l, n * 4));
+  return { x0, z0, w, h, ids, spots };
+}
+
+/** The lamp grid as textures. */
+function lampTextures({ w, h, ids, spots }) {
+  const cells = new THREE.DataTexture(ids, w, h, THREE.RGBAIntegerFormat, THREE.UnsignedShortType);
+  cells.internalFormat = 'RGBA16UI';
+  const lamps = new THREE.DataTexture(spots, LAMP_ROW, spots.length / LAMP_ROW / 4, THREE.RGBAFormat, THREE.FloatType);
+  for (const t of [cells, lamps]) t.needsUpdate = true;
+  return [cells, lamps];
+}
+const NO_LAMPS = lampTextures(lampGrid([]));
 
 /** Uniforms the painted shaders share (the same objects, so one write updates them all). */
 export const paintUniforms = {
@@ -16,7 +70,21 @@ export const paintUniforms = {
   uCloudShadow: { value: 0 }, // strength of the cloud shadows drifting over lawns and buildings
   uCloudOff: { value: new THREE.Vector2() }, // how far they have drifted
   uLawnColors: { value: [C('#93bf5c'), C('#d2cd74'), C('#56a679'), C('#b0d26a')] },
+  uLampCells: { value: NO_LAMPS[0] }, // which lamps reach each square of ground (lampGrid)...
+  uLampSpots: { value: NO_LAMPS[1] }, // ...and where each one is
+  uLampGrid: { value: new THREE.Vector4(0, 0, LAMP_CELL, 0) }, // the grid's corner, a square's side, and 1 while the lamps are lit
+  uLampLight: { value: C('#ffca70').multiplyScalar(1.9) },
 };
+
+/** Sets the lamps that light the scene around them in Painterly at night: [x, y, z, reach (m)] each. */
+export function setLamps(lamps) {
+  const u = paintUniforms;
+  if (u.uLampCells.value !== NO_LAMPS[0]) for (const t of [u.uLampCells.value, u.uLampSpots.value]) t.dispose();
+  const grid = lampGrid(lamps);
+  [u.uLampCells.value, u.uLampSpots.value] = lamps.length ? lampTextures(grid) : NO_LAMPS;
+  u.uLampGrid.value.x = grid.x0;
+  u.uLampGrid.value.y = grid.z0;
+}
 
 /** Seasons Painterly can show, the default first: it opens on a fall morning whatever the date. */
 export const SEASONS = ['fall', 'summer', 'spring'];
@@ -46,15 +114,40 @@ export function setPaintUniforms({ on, look, sunDir, overcast, season }) {
   u.uLeafSun.value.set(look.leafSun || '#ffffff').lerp(OVERCAST_LEAF, overcast * 0.8);
   u.uLeafSky.value.set(look.leafSky || '#ffffff');
   u.uCloudShadow.value = on ? 0.8 : 0;
+  u.uLampGrid.value.w = on && look.night ? 1 : 0;
   (LAWNS[season] || LAWNS.summer).forEach((hex, i) => u.uLawnColors.value[i].set(hex));
 }
 
-/** GLSL declarations for the uniforms every material gets; guarded, so two patches on one shader can both include it. */
+/** GLSL for the uniforms every material gets, and lampLight(); guarded, so two patches on one shader can both include it. */
 export const PAINT_GLSL = `#ifndef PAINT_UNIFORMS
 #define PAINT_UNIFORMS
 uniform float uPaint;
 uniform float uCloudShadow;
 uniform vec2 uCloudOff;
+uniform usampler2D uLampCells;
+uniform sampler2D uLampSpots;
+uniform vec4 uLampGrid;
+uniform vec3 uLampLight;
+// Lamplight at a point that faces n (world space); wrap: how far round to the far side it creeps.
+vec3 lampLight( vec3 p, vec3 n, float wrap ) {
+	ivec2 cell = ivec2( floor( ( p.xz - uLampGrid.xy ) / uLampGrid.z ) );
+	if ( uLampGrid.w < 0.5 || any( lessThan( cell, ivec2( 0 ) ) ) || any( greaterThanEqual( cell, textureSize( uLampCells, 0 ) ) ) ) return vec3( 0.0 );
+	uvec4 ids = texelFetch( uLampCells, cell, 0 );
+	float sum = 0.0;
+	for ( int i = 0; i < 4; i ++ ) {
+		int k = int( ids[ i ] ) - 1;
+		if ( k < 0 ) break;
+		vec4 lamp = texelFetch( uLampSpots, ivec2( k % ${LAMP_ROW}, k / ${LAMP_ROW} ), 0 );
+		vec3 to = lamp.xyz - p;
+		float d = max( length( to ), 0.01 );
+		float f = max( 0.0, 1.0 - d / lamp.w );
+		float down = mix( 0.4, 1.0, smoothstep( -0.3, 0.6, to.y / d ) ); // under its cap a lamp shines down more than out
+		sum += f * f * down * smoothstep( - wrap, 0.5, dot( n, to ) / d );
+	}
+	// Pale gold near a lamp, amber as it fades, and never so strong that it bleaches what it falls on.
+	float s = 1.0 - exp( - 1.6 * sum );
+	return uLampLight * mix( vec3( 1.0, 0.7, 0.45 ), vec3( 1.0 ), s ) * s;
+}
 #endif`;
 
 /**
@@ -90,6 +183,42 @@ export const MASONRY_GLSL = /* glsl */ `
 
 		diffuseColor.rgb = mix( c, diffuseColor.rgb, smoothstep( 0.0, 0.08, raw.b - raw.r ) );
 	}`;
+
+/**
+ * GLSL for glass with a light on behind it (`userData.litGlass`), in Painterly at night: the painted pane
+ * gives way to lamplight, deep amber low down and pale gold under the ceiling, with the window's frame
+ * dark against it. b: how bright the light is (0 to 1); on: whether there is one; pane: 1 on glass, 0 on its frame.
+ */
+const GLOW = /* glsl */ `
+		diffuseColor.rgb *= 1.0 - on * mix( 0.7, 0.92, pane );
+		vec3 amber = mix( vec3( 0.55, 0.13, 0.02 ), vec3( 1.0, 0.44, 0.09 ), smoothstep( 0.3, 0.62, b ) );
+		totalEmissiveRadiance = on * mix( 0.14, 1.0, pane ) * mix( amber, vec3( 1.3, 0.86, 0.38 ), smoothstep( 0.62, 1.0, b ) );`;
+// Windows drawn in an emissive map (lit: its red and blue), over a painted one in which only the glass (or
+// the blind behind it) is bluish.
+const litWindows = (lit) => /* glsl */ `
+	if ( uLampGrid.w > 0.5 ) {${lit}
+		float b = pow( max( lit.r, lit.g ), 0.45 );
+		float on = smoothstep( 0.18, 0.4, b );
+		float blue = sampledDiffuseColor.b - sampledDiffuseColor.r;
+		float pane = smoothstep( 0.02, 0.05, blue ) * smoothstep( 0.07, 0.12, blue / max( sampledDiffuseColor.b, 0.01 ) );${GLOW}
+	}`;
+export const LIT_GLASS = {
+  windows: litWindows(`
+		vec2 lit = emissiveColor.rb;`),
+  // The shared facades' emissive maps cross each window with two black bars, which rarely fall on the painted
+  // ones: what is dark between two lit spots counts as lit.
+  crossed: litWindows(`
+		vec2 px = 3.5 / vec2( textureSize( emissiveMap, 0 ) );
+		#define LIT_AT( x, y ) texture2D( emissiveMap, vEmissiveMapUv + px * vec2( x, y ) ).rb
+		vec2 lit = max( min( LIT_AT( 1.0, 0.0 ), LIT_AT( -1.0, 0.0 ) ), min( LIT_AT( 0.0, 1.0 ), LIT_AT( 0.0, -1.0 ) ) );
+		lit = max( emissiveColor.rb, max( lit, min( LIT_AT( 0.8, 0.8 ), LIT_AT( -0.8, -0.8 ) ) ) );`),
+  // Panes with nothing drawn on them: soft patches of light, brightest at the top of each storey.
+  panes: /* glsl */ `
+	if ( uLampGrid.w > 0.5 ) {
+		float b = 0.42 + 0.3 * fract( vStyleW.y / 3.8 ) + 1.1 * ( texture2D( uStyleNoise, vec2( vStyleW.x + vStyleW.z, vStyleW.y ) * 0.031 ).r - 0.5 );
+		const float on = 1.0, pane = 1.0;${GLOW}
+	}`,
+};
 
 /** GLSL: lawnColor(noise, xz) blends the four lawn colours in patches tens of metres wide. */
 export const LAWN_GLSL = /* glsl */ `

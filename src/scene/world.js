@@ -12,6 +12,7 @@ import { buildShops, buildSigns } from './shops.js';
 import { buildGrass } from './grass.js';
 import { makeNoiseTexture } from './textures.js';
 import { SUN_DIR } from './sky.js';
+import { setLamps } from './painterly.js';
 import { stylizeObject, seasonOf } from './styles.js';
 
 export { GROUND_COLORS } from './ground.js';
@@ -62,6 +63,7 @@ export function buildWorld(area, { quality = 'high', anisotropy = 4, antialias =
   group.add(ground.group, water.group, buildings.group, treeLayer.group, props.group, shops.group, signs.group);
   if (pick.mesh) group.add(pick.mesh);
   stylizeObject(group); // every material follows the render style's lighting (styles.js)
+  setLamps([...props.lamps, ...shops.lamps, ...buildings.lamps]);
 
   // The swaying grass field (Painterly) is built the first time a style asks for it.
   let grass = null;
